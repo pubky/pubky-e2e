@@ -1,0 +1,35 @@
+{
+  "name": "pubky-e2e",
+  "version": "1.0.0",
+  "description": "Cross-app mobile E2E tests for pubky-app, Pubky Ring, and Bitkit using WebdriverIO + Appium.",
+  "private": true,
+  "scripts": {
+    "e2e:ios": "wdio run ./config/wdio.ios.simulator.conf.ts",
+    "e2e:ios:staging": "cross-env PUBKY_APP_BASE_URL=https://staging.pubky.app npm run e2e:ios",
+    "e2e:ios:production": "cross-env PUBKY_APP_BASE_URL=https://pubky.app npm run e2e:ios",
+    "check:prerequisites": "tsx ./scripts/check-prerequisites.ts"
+  },
+  "keywords": [
+    "appium",
+    "webdriverio",
+    "ios",
+    "e2e"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^25.4.0",
+    "@wdio/appium-service": "^9.24.0",
+    "@wdio/cli": "^9.24.0",
+    "@wdio/local-runner": "^9.24.0",
+    "@wdio/mocha-framework": "^9.24.0",
+    "@wdio/spec-reporter": "^9.24.0",
+    "appium": "^3.2.2",
+    "cross-env": "^10.1.0",
+    "dotenv": "^17.3.1",
+    "ts-node": "^10.9.2",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "webdriverio": "^9.24.0"
+  }
+}

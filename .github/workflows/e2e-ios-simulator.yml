@@ -1,0 +1,58 @@
+name: E2E iOS Simulator
+
+on:
+  workflow_dispatch:
+  # schedule:
+  #   - cron: "0 3 * * *"
+
+jobs:
+  e2e-ios-simulator:
+    runs-on: macos-14
+    timeout-minutes: 60
+    env:
+      PUBKY_APP_BASE_URL: https://staging.pubky.app
+      IOS_DEVICE_NAME: iPhone 15
+      IOS_PLATFORM_VERSION: "18.0"
+      IOS_RING_APP_PATH: ./pubky-ring.app
+      SAFARI_BUNDLE_ID: com.apple.mobilesafari
+      RING_APP_BUNDLE_ID: app.pubkyring
+      STAGING_SMS_BYPASS_NUMBER: ${{ secrets.STAGING_SMS_BYPASS_NUMBER }}
+      RING_EXISTING_PROFILE_SEED_PHRASE: ${{ secrets.RING_EXISTING_PROFILE_SEED_PHRASE }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify manually placed Ring artefact
+        run: |
+          if [ ! -d "$IOS_RING_APP_PATH" ] && [ ! -f "$IOS_RING_APP_PATH" ]; then
+            echo "Missing iOS Ring artefact at $IOS_RING_APP_PATH"
+            echo "Place the prebuilt pubky-ring simulator .app in this repo path before running CI."
+            exit 1
+          fi
+
+      - name: Install Appium XCUITest driver
+        run: npx appium driver install xcuitest
+
+      - name: Run prerequisite checks
+        run: npm run check:prerequisites
+
+      - name: Run iOS simulator E2E tests against staging
+        run: npm run e2e:ios:staging
+
+      - name: Upload test artefacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-ios-artefacts
+          path: |
+            artifacts/**
