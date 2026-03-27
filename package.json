@@ -25,6 +25,7 @@
     "@wdio/mocha-framework": "^9.24.0",
     "@wdio/spec-reporter": "^9.24.0",
     "appium": "^3.2.2",
+    "appium-xcuitest-driver": "^10.33.0",
     "cross-env": "^10.1.0",
     "dotenv": "^17.3.1",
     "ts-node": "^10.9.2",
