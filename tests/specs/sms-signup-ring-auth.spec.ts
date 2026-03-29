@@ -10,7 +10,8 @@ describe('SMS signup via Pubky Ring', () => {
     }
 
     await switchToMobileBrowser();
-    await pubkyAppPage.openHumanOnboarding();
+    await pubkyAppPage.openLandingPage();
+    await pubkyAppPage.goToHumanOnboardingFromLanding();
     await pubkyAppPage.startSmsSignUpFlow(env.stagingSmsBypassNumber);
     await pubkyAppPage.waitUntilScanScreen();
     await pubkyAppPage.tapAuthoriseWithRing();

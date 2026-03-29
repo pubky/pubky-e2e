@@ -3,9 +3,29 @@ import { clickFirstExisting, setValueFirstExisting } from '../helpers/ui';
 import { openPubkyApp, waitForUrlPart } from '../helpers/apps';
 
 export class PubkyAppPage {
-  async openHumanOnboarding(): Promise<void> {
-    await openPubkyApp('/onboarding/human');
+  async openLandingPage(): Promise<void> {
+    await openPubkyApp();
     await $('body').waitForDisplayed({ timeout: 20000 });
+  }
+
+  async goToHumanOnboardingFromLanding(): Promise<void> {
+    await clickFirstExisting([
+      '#create-account-btn',
+      '#header-sign-in-btn',
+      '[data-testid="create-account-button"]',
+      '//button[contains(., "Create account")]',
+      '//button[contains(., "New here")]',
+    ]);
+    await waitForUrlPart('/onboarding/human');
+  }
+
+  async goToSignInFromLanding(): Promise<void> {
+    await clickFirstExisting([
+      '#sign-in-btn',
+      '[data-testid="sign-in-button"]',
+      '//button[contains(., "Sign in")]',
+    ]);
+    await waitForUrlPart('/sign-in');
   }
 
   async startSmsSignUpFlow(phoneNumber: string): Promise<void> {
@@ -74,8 +94,8 @@ export class PubkyAppPage {
   }
 
   async openSignIn(): Promise<void> {
-    await openPubkyApp('/sign-in');
-    await waitForUrlPart('/sign-in');
+    await this.openLandingPage();
+    await this.goToSignInFromLanding();
   }
 
   async tapSignInWithRing(): Promise<void> {

@@ -1,10 +1,5 @@
 import { env } from '../../config/env';
 
-function buildPubkyAppUrl(pathname: string): string {
-  const url = new URL(pathname, env.pubkyAppBaseUrl);
-  return url.toString();
-}
-
 function isIOS(): boolean {
   const platformName = String(browser.capabilities.platformName || '').toLowerCase();
   return platformName === 'ios';
@@ -82,8 +77,7 @@ async function clickNativeElement(selector: string, attempts = 2): Promise<boole
       await elements[0].click();
       return true;
     } catch (error) {
-      if (!isStaleElementError(error)) return false;
-      await browser.pause(250);
+      console.error('Error clicking native element:', error);
     }
   }
   return false;
@@ -100,7 +94,7 @@ async function maybeHandleIosSafariBasicAuthPrompt(): Promise<void> {
   const fillAndSubmit = async (): Promise<boolean> => {
     const usernameSet = await setNativeUsernameFieldValue(env.stagingBasicAuthUsername);
     if (!usernameSet) return false;
-    const passwordSet = await setNativeFieldValue(passwordSelector, env.stagingBasicAuthPassword, 0);
+    const passwordSet = await setNativeFieldValue(passwordSelector, env.stagingBasicAuthPassword);
     if (!passwordSet) return false;
     return clickNativeElement(submitButtonSelector);
   };
@@ -129,8 +123,8 @@ async function maybeHandleIosSafariBasicAuthPrompt(): Promise<void> {
   }
 }
 
-export async function openPubkyApp(pathname: string): Promise<void> {
-  await browser.url(buildPubkyAppUrl(pathname));
+export async function openPubkyApp(): Promise<void> {
+  await browser.url(env.pubkyAppBaseUrl);
   await maybeHandleIosSafariBasicAuthPrompt();
 }
 

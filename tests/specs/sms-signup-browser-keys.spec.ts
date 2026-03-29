@@ -12,7 +12,8 @@ describe('SMS signup with in browser keys', () => {
     }
 
     await switchToMobileBrowser();
-    await pubkyAppPage.openHumanOnboarding();
+    await pubkyAppPage.openLandingPage();
+    await pubkyAppPage.goToHumanOnboardingFromLanding();
     await pubkyAppPage.startSmsSignUpFlow(env.stagingSmsBypassNumber);
     await pubkyAppPage.continueWithBrowserKeys();
     await pubkyAppPage.completeProfileAndCreateFirstPost();
