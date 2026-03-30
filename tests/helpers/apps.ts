@@ -125,7 +125,38 @@ async function maybeHandleIosSafariBasicAuthPrompt(): Promise<void> {
 
 export async function openPubkyApp(): Promise<void> {
   await browser.url(env.pubkyAppBaseUrl);
+}
+
+export async function openPubkyAppWithBasicAuth(): Promise<void> {
+  await openPubkyApp();
   await maybeHandleIosSafariBasicAuthPrompt();
+}
+
+export async function maybeCleanupPubkySessionStateAndReload(): Promise<void> {
+  // await switchToMobileBrowser();
+  // await openPubkyAppWithBasicAuth();
+
+  const currentUrl = await browser.getUrl();
+  if (currentUrl.includes('/home')) {
+    await browser.execute(() => {
+      try {
+        window.localStorage.clear();
+        window.sessionStorage.clear();
+      } catch (error) {
+        // Best-effort storage cleanup.
+        console.error('Error cleaning browser session state:', error);
+      }
+      try {
+        window.indexedDB.deleteDatabase('franky');
+      } catch (error) {
+        // Best-effort database cleanup.
+        console.error('Error cleaning indexedDB database:', error);
+      }
+    });
+  }
+
+  await browser.refresh();
+  // await switchToMobileBrowser();
 }
 
 export async function switchToPubkyRing(): Promise<void> {
