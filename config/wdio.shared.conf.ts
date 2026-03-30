@@ -7,14 +7,14 @@ export const sharedConfig = {
   logLevel: 'info',
   bail: 0,
   baseUrl: 'http://localhost',
-  waitforTimeout: 30000,
-  connectionRetryTimeout: 180000,
+  waitforTimeout: 20_000,
+  connectionRetryTimeout: 180_000,
   connectionRetryCount: 2,
   framework: 'mocha',
   reporters: ['spec'],
   mochaOpts: {
     ui: 'bdd',
-    timeout: 180000,
+    timeout: 180_000,
   },
   services: [['appium']],
   afterTest: async function (_test: unknown, _context: unknown, { error }: { error?: Error }) {

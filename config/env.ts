@@ -22,6 +22,8 @@ export const env = {
   safariBundleId: optionalEnv('SAFARI_BUNDLE_ID', 'com.apple.mobilesafari'),
   ringAppBundleId: optionalEnv('RING_APP_BUNDLE_ID', 'app.pubkyring'),
   bitkitAppPackage: optionalEnv('BITKIT_APP_PACKAGE', 'to.synonym.bitkit'),
+  stagingBasicAuthUsername: optionalEnv('STAGING_BASIC_AUTH_USERNAME'),
+  stagingBasicAuthPassword: optionalEnv('STAGING_BASIC_AUTH_PASSWORD'),
   stagingSmsBypassNumber: optionalEnv('STAGING_SMS_BYPASS_NUMBER'),
   stagingSmsBypassCode: optionalEnv('STAGING_SMS_BYPASS_CODE'),
   ringExistingProfileSeedPhrase: optionalEnv('RING_EXISTING_PROFILE_SEED_PHRASE'),

@@ -19,8 +19,9 @@ The immediate goal is to provide reliable regression coverage for real-world cro
 
 ### Phase 1 (implemented now, iOS simulator)
 
-1. SMS signup in `pubky-app` with Pubky Ring authorisation, then profile creation and first post assertion.
-2. Existing-key sign-in from `pubky-app` via Pubky Ring, including seed-phrase import prerequisite in Ring.
+1. SMS signup in `pubky-app` with in-browser key generation, then profile creation and first post assertion.
+2. SMS signup in `pubky-app` with Pubky Ring authorisation, then profile creation and first post assertion.
+3. Existing-key sign-in from `pubky-app` via Pubky Ring, including seed-phrase import prerequisite in Ring.
 
 ### Phase 2 (documented, deferred)
 
@@ -30,7 +31,23 @@ The third scenario remains documented in this README and in the plan, but intent
 
 ## Test scenarios
 
-## 1) SMS signup via Pubky Ring (`sms-signup-ring-auth.spec.ts`)
+## 1) SMS signup with in-browser keys (`sms-signup-browser-keys.spec.ts`)
+
+High-level flow:
+
+1. Open `pubky-app` onboarding in iOS Safari.
+2. Select SMS-based signup and submit staging bypass number/code.
+3. On onboarding install step, choose to create keys in browser.
+4. Complete profile creation.
+5. Create first post and assert it appears in the feed.
+
+Expected result:
+
+- User is authenticated in `pubky-app`.
+- Key generation is completed in browser without Ring app handoff.
+- Profile creation succeeds and first post is visible.
+
+## 2) SMS signup via Pubky Ring (`sms-signup-ring-auth.spec.ts`)
 
 High-level flow:
 
@@ -48,7 +65,7 @@ Expected result:
 - Profile creation succeeds.
 - First post is visible.
 
-## 2) Existing-key sign-in via Pubky Ring (`ring-existing-key-signin.spec.ts`)
+## 3) Existing-key sign-in via Pubky Ring (`ring-existing-key-signin.spec.ts`)
 
 High-level flow:
 
@@ -103,14 +120,30 @@ This project does not auto-download the artefact yet.
 Important variables:
 
 - `PUBKY_APP_BASE_URL`: mandatory target URL.
+- `STAGING_BASIC_AUTH_USERNAME`: required when running against staging with basic auth enabled.
+- `STAGING_BASIC_AUTH_PASSWORD`: required when running against staging with basic auth enabled.
 - `STAGING_SMS_BYPASS_NUMBER`: required for SMS signup scenario.
 - `RING_EXISTING_PROFILE_SEED_PHRASE`: required for existing-key Ring sign-in scenario.
 - `IOS_RING_APP_PATH`: local path to the manually placed Ring simulator `.app` artefact.
+
+For iOS Safari staging runs, basic auth is handled through the native Safari auth prompt using the staging auth env values.
 
 ## Install
 
 ```bash
 npm install
+```
+
+Install the required Appium iOS driver:
+
+```bash
+npx appium driver install xcuitest
+```
+
+Optional verification:
+
+```bash
+npx appium driver list --installed
 ```
 
 ## Run
