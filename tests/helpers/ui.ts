@@ -27,6 +27,23 @@ export async function waitForExisting(selectors: string[], timeout = 15000, inte
   );
 }
 
+export async function waitForEnabled(selectors: string[], timeout = 15000, interval = 250): Promise<void> {
+  await browser.waitUntil(
+    async () => {
+      for (const selector of selectors) {
+        const el = await $(selector);
+        if ((await el.isExisting()) && (await el.isDisplayed()) && (await el.isEnabled())) return true;
+      }
+      return false;
+    },
+    {
+      timeout,
+      interval,
+      timeoutMsg: `None of the selectors became enabled: ${selectors.join(', ')}`,
+    },
+  );
+}
+
 export async function setValueFirstExisting(selectors: string[], value: string, timeout = 15000): Promise<void> {
   for (const selector of selectors) {
     const el = await $(selector);

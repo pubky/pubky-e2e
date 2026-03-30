@@ -1,5 +1,5 @@
 import { env } from '../../config/env';
-import { clickFirstExisting, setValueFirstExisting, waitForExisting } from '../helpers/ui';
+import { clickFirstExisting, setValueFirstExisting, waitForEnabled, waitForExisting } from '../helpers/ui';
 import { openPubkyApp, waitForUrlPart } from '../helpers/apps';
 
 export class PubkyAppPage {
@@ -155,13 +155,14 @@ export class PubkyAppPage {
     await this.dismissWelcomeModalIfPresent();
 
     await setValueFirstExisting(['[data-cy="home-post-input"] textarea', '[data-cy="home-post-input"]'], env.firstPostContent);
-    await clickFirstExisting([
-      '[data-cy="home-post-input"] button',
-      '[data-cy="home-post-input-post-btn"]',
+    const postButtonSelectors = [
+      '[data-cy="post-input-action-bar-post"]',
       '//button[contains(., "Post")]',
-    ]);
+    ];
+    await waitForEnabled(postButtonSelectors, 10000);
+    await clickFirstExisting(postButtonSelectors);
     await $('[data-cy="toast"]').waitForDisplayed();
-    await $('[data-cy="toast"]//*[contains(., "Post created")]').waitForDisplayed();
+    await $('[data-cy="toast"]/*[contains("Post created")]').waitForDisplayed();
   }
 
   async openSignIn(): Promise<void> {

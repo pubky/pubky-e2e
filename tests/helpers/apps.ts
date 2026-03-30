@@ -47,11 +47,10 @@ async function getUsernameField(selector: string) {
 async function setNativeUsernameFieldValue(value: string): Promise<boolean> {
   const selector = '//XCUIElementTypeTextField[1]';
   try {
-    const initialField = await getUsernameField(selector);
-    if (!initialField) return false;
+    const initialUsernameField = await getUsernameField(selector);
+    if (!initialUsernameField) return false;
 
-    await initialField.click();
-    // await browser.pause(250);
+    await initialUsernameField.click();
 
     // Re-query after focusing because keyboard/prompt transitions can recreate elements.
     const usernameField = await getUsernameField(selector);
@@ -164,7 +163,6 @@ export async function switchToPubkyRing(): Promise<void> {
     await browser.execute('mobile: activateApp', { bundleId: env.ringAppBundleId });
     return;
   }
-  await browser.execute('mobile: activateApp', { appId: env.ringAppBundleId });
 }
 
 export async function switchToMobileBrowser(): Promise<void> {
@@ -172,7 +170,6 @@ export async function switchToMobileBrowser(): Promise<void> {
     await browser.execute('mobile: activateApp', { bundleId: env.safariBundleId });
     return;
   }
-  await browser.execute('mobile: activateApp', { appId: env.safariBundleId });
 }
 
 export async function switchToBitkit(): Promise<void> {
