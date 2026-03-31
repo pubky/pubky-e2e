@@ -1,21 +1,43 @@
 import { env } from '../../config/env';
-import { clickFirstExisting, setValueFirstExisting } from '../helpers/ui';
+import { clickFirstExisting, setValueFirstExisting, waitForEnabled, waitForExisting } from '../helpers/ui';
 import { openPubkyApp, waitForUrlPart } from '../helpers/apps';
 
 export class PubkyAppPage {
+  async dismissWelcomeModalIfPresent(): Promise<void> {
+    const dismissSelectors = [
+      '[data-cy="welcome-modal-close-btn"]',
+      '[data-testid="welcome-modal-close-btn"]',
+      '//button[contains(., "Continue")]',
+      '//button[contains(., "Close")]',
+      '//button[contains(., "Got it")]',
+      '//button[contains(., "Skip")]',
+    ];
+
+    for (const selector of dismissSelectors) {
+      const button = await $(selector);
+      if (await button.isExisting()) {
+        await button.waitForDisplayed({ timeout: 5000 });
+        await button.click();
+        return;
+      }
+    }
+  }
+
   async openLandingPage(): Promise<void> {
     await openPubkyApp();
     await $('body').waitForDisplayed({ timeout: 20000 });
   }
 
   async goToHumanOnboardingFromLanding(): Promise<void> {
-    await clickFirstExisting([
+    const selectors = [
       '#create-account-btn',
       '#header-sign-in-btn',
       '[data-testid="create-account-button"]',
       '//button[contains(., "Create account")]',
       '//button[contains(., "New here")]',
-    ]);
+    ];
+    await waitForExisting(selectors, 20000);
+    await clickFirstExisting(selectors);
     await waitForUrlPart('/onboarding/human');
   }
 
@@ -34,14 +56,29 @@ export class PubkyAppPage {
     await clickFirstExisting(['#human-phone-send-code-btn', '[data-testid="human-phone-send-code-btn"]']);
 
     if (env.stagingSmsBypassCode) {
-      const codeInputs = await $$('input[maxlength="1"]');
-      const inputCount = await codeInputs.length;
-      if (inputCount >= 6) {
-        for (let i = 0; i < 6; i += 1) {
-          await codeInputs[i].setValue(env.stagingSmsBypassCode.charAt(i));
-        }
-        await clickFirstExisting(['#human-phone-send-code-btn', '[data-testid="human-phone-send-code-btn"]']);
+      const code = env.stagingSmsBypassCode.trim();
+      if (code.length !== 6) {
+        throw new Error('STAGING_SMS_BYPASS_CODE must be exactly 6 characters');
       }
+
+      await browser.waitUntil(
+        async () => {
+          const codeInputs = await $$('input[maxlength="1"]');
+          return (await codeInputs.length) >= 6;
+        },
+        { timeout: 15000, interval: 250, timeoutMsg: 'Expected 6 SMS code inputs to be visible' },
+      );
+
+      for (let i = 0; i < 6; i += 1) {
+        const codeInputs = await $$('input[maxlength="1"]');
+        const input = codeInputs[i];
+        await input.waitForDisplayed({ timeout: 5000 });
+        await input.click();
+        await input.clearValue();
+        await input.addValue(code.charAt(i));
+      }
+
+      await clickFirstExisting(['#human-phone-send-code-btn', '[data-testid="human-phone-send-code-btn"]']);
     }
   }
 
@@ -71,6 +108,37 @@ export class PubkyAppPage {
   }
 
   async completeProfileAndCreateFirstPost(): Promise<void> {
+    await browser.waitUntil(
+      async () => {
+        const current = await browser.getUrl();
+        return (
+          current.includes('/onboarding/pubky') ||
+          current.includes('/onboarding/backup') ||
+          current.includes('/onboarding/profile')
+        );
+      },
+      { timeout: 60000, interval: 1000 },
+    );
+
+    const currentUrl = await browser.getUrl();
+    if (currentUrl.includes('/onboarding/pubky')) {
+      await clickFirstExisting([
+        '#continue-btn',
+        '[data-testid="continue-btn"]',
+        '//button[contains(., "Continue")]',
+      ]);
+      await waitForUrlPart('/onboarding/backup');
+    }
+
+    const afterPubkyUrl = await browser.getUrl();
+    if (afterPubkyUrl.includes('/onboarding/backup')) {
+      await clickFirstExisting([
+        '#continue-btn',
+        '[data-testid="continue-btn"]',
+        '//button[contains(., "Continue")]',
+      ]);
+    }
+
     await waitForUrlPart('/onboarding/profile');
     await setValueFirstExisting(['#profile-name-input'], env.firstProfileName);
     await setValueFirstExisting(['#profile-bio-input'], env.firstProfileBio);
@@ -81,16 +149,20 @@ export class PubkyAppPage {
         const current = await browser.getUrl();
         return current.includes('/home') || current.includes('/feed');
       },
-      { timeout: 60000, interval: 1000 },
+      { timeout: 30_000, interval: 1000 },
     );
 
-    await clickFirstExisting(['[data-cy="post-input"]', '[data-cy="new-post-input"]']);
-    await setValueFirstExisting(
-      ['[data-cy="post-input"] textarea', '[data-cy="new-post-input"] textarea', 'textarea'],
-      env.firstPostContent,
-    );
-    await clickFirstExisting(['//button[contains(., "Post")]', '//button[contains(., "Publish")]']);
-    await $(`//*[contains(., "${env.firstPostContent}")]`).waitForDisplayed({ timeout: 60000 });
+    await this.dismissWelcomeModalIfPresent();
+
+    await setValueFirstExisting(['[data-cy="home-post-input"] textarea', '[data-cy="home-post-input"]'], env.firstPostContent);
+    const postButtonSelectors = [
+      '[data-cy="post-input-action-bar-post"]',
+      '//button[contains(., "Post")]',
+    ];
+    await waitForEnabled(postButtonSelectors, 10000);
+    await clickFirstExisting(postButtonSelectors);
+    await $('[data-cy="toast"]').waitForDisplayed();
+    await $('[data-cy="toast"]/*[contains("Post created")]').waitForDisplayed();
   }
 
   async openSignIn(): Promise<void> {

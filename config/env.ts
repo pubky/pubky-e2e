@@ -28,6 +28,6 @@ export const env = {
   stagingSmsBypassCode: optionalEnv('STAGING_SMS_BYPASS_CODE'),
   ringExistingProfileSeedPhrase: optionalEnv('RING_EXISTING_PROFILE_SEED_PHRASE'),
   firstProfileName: optionalEnv('TEST_PROFILE_NAME', 'WDIO E2E User'),
-  firstProfileBio: optionalEnv('TEST_PROFILE_BIO', 'Created by mobile cross-app E2E'),
+  firstProfileBio: optionalEnv('TEST_PROFILE_BIO', 'Created by pubky-e2e'),
   firstPostContent: optionalEnv('TEST_FIRST_POST_CONTENT', `E2E post ${Date.now()}`),
 };
