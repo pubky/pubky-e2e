@@ -1,5 +1,5 @@
 import { env } from '../../config/env';
-import { openPubkyApp, openRingViaDeeplink, waitForUrlPart } from '../helpers/apps';
+import { dismissIosSystemDialogs, openPubkyApp, openRingViaDeeplink, waitForUrlPart } from '../helpers/apps';
 import { clickFirstExisting, setValueFirstExisting, waitForEnabled, waitForExisting } from '../helpers/ui';
 
 export class PubkyAppPage {
@@ -39,6 +39,8 @@ export class PubkyAppPage {
     await waitForExisting(selectors, 20000);
     await clickFirstExisting(selectors);
     await waitForUrlPart('/onboarding/human');
+    // Safari may show "Save Password?" after basic auth; dismiss before SMS UI.
+    await dismissIosSystemDialogs();
   }
 
   async goToSignInFromLanding(): Promise<void> {
@@ -230,7 +232,10 @@ export class PubkyAppPage {
 
     await this.dismissWelcomeModalIfPresent();
 
-    await setValueFirstExisting(['[data-cy="home-post-input"] textarea', '[data-cy="home-post-input"]'], postContent);
+    const postInputSelectors = ['[data-cy="home-post-input"] textarea', '[data-cy="home-post-input"]'];
+    await waitForExisting(postInputSelectors, 20000);
+    await waitForEnabled(postInputSelectors, 10000);
+    await setValueFirstExisting(postInputSelectors, postContent);
     const postButtonSelectors = [
       '[data-cy="post-input-action-bar-post"]',
       '//button[contains(., "Post")]',

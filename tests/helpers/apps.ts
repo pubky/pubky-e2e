@@ -108,6 +108,27 @@ function stagingUrlWithBasicAuth(): string {
   }
 }
 
+async function dismissSafariFeatureTips(): Promise<void> {
+  if (!isIOS()) return;
+
+  // Fresh sims can show a one-time tip on Appium's initial Safari page.
+  await switchToNativeContext();
+  try {
+    const tips = await $$(
+      '//XCUIElementTypeStaticText[contains(@name, "View Bookmarks") or contains(@label, "View Bookmarks")]',
+    );
+    if ((await tips.length) === 0) return;
+
+    const closeButtons = await $$('//XCUIElementTypeButton[@name="Close"]');
+    if ((await closeButtons.length) === 0) return;
+    await closeButtons[0].click();
+  } catch {
+    // Tip may not be present.
+  } finally {
+    await switchToWebviewContext();
+  }
+}
+
 async function maybeHandleIosSafariBasicAuthPrompt(): Promise<void> {
   const hasCreds = !!env.stagingBasicAuthUsername && !!env.stagingBasicAuthPassword;
   const isStagingTarget = env.pubkyAppBaseUrl.includes('staging');
@@ -289,6 +310,7 @@ export async function waitForRingAppOrConfirmOpenPrompt(timeout = 60000): Promis
 }
 
 export async function openPubkyApp(): Promise<void> {
+  await dismissSafariFeatureTips();
   // Prefer credentials in the URL to avoid flaky native Safari auth prompts.
   await browser.url(stagingUrlWithBasicAuth());
   await maybeHandleIosSafariBasicAuthPrompt();
