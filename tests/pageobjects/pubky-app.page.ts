@@ -177,7 +177,13 @@ export class PubkyAppPage {
     await clickFirstExisting(authorizeSelectors);
   }
 
-  async completeProfileAndCreateFirstPost(): Promise<void> {
+  async completeProfileAndCreateFirstPost(options: {
+    profileName: string;
+    profileBio: string;
+    postContent: string;
+  }): Promise<void> {
+    const { profileName, profileBio, postContent } = options;
+
     await browser.waitUntil(
       async () => {
         const current = await browser.getUrl();
@@ -210,8 +216,8 @@ export class PubkyAppPage {
     }
 
     await waitForUrlPart('/onboarding/profile');
-    await setValueFirstExisting(['#profile-name-input'], env.firstProfileName);
-    await setValueFirstExisting(['#profile-bio-input'], env.firstProfileBio);
+    await setValueFirstExisting(['#profile-name-input'], profileName);
+    await setValueFirstExisting(['#profile-bio-input'], profileBio);
     await clickFirstExisting(['#profile-finish-btn']);
 
     await browser.waitUntil(
@@ -224,7 +230,7 @@ export class PubkyAppPage {
 
     await this.dismissWelcomeModalIfPresent();
 
-    await setValueFirstExisting(['[data-cy="home-post-input"] textarea', '[data-cy="home-post-input"]'], env.firstPostContent);
+    await setValueFirstExisting(['[data-cy="home-post-input"] textarea', '[data-cy="home-post-input"]'], postContent);
     const postButtonSelectors = [
       '[data-cy="post-input-action-bar-post"]',
       '//button[contains(., "Post")]',

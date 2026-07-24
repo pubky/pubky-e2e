@@ -25,6 +25,11 @@ describe('SMS signup via Pubky Ring', () => {
 
     await switchToMobileBrowser();
     await waitForAppInForeground(env.safariBundleId, 60000);
-    await pubkyAppPage.completeProfileAndCreateFirstPost();
+    const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    await pubkyAppPage.completeProfileAndCreateFirstPost({
+      profileName: `Pubky-E2E ${stamp}`,
+      profileBio: "Running 'sms-signup-ring-auth' E2E",
+      postContent: `Hello from 'sms-signup-ring-auth' E2E @ ${stamp}`,
+    });
   });
 });

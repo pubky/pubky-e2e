@@ -21,6 +21,11 @@ describe('SMS signup with in browser keys', () => {
     await pubkyAppPage.goToHumanOnboardingFromLanding();
     await pubkyAppPage.startSmsSignUpFlow(env.stagingSmsBypassNumber);
     await pubkyAppPage.continueWithBrowserKeys();
-    await pubkyAppPage.completeProfileAndCreateFirstPost();
+    const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    await pubkyAppPage.completeProfileAndCreateFirstPost({
+      profileName: `Pubky-E2E ${stamp}`,
+      profileBio: "Running 'sms-signup-browser-keys' E2E",
+      postContent: `Hello from 'sms-signup-browser-keys' E2E @ ${stamp}`,
+    });
   });
 });
