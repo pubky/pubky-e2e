@@ -45,19 +45,34 @@ export async function waitForEnabled(selectors: string[], timeout = 15000, inter
 }
 
 export async function setValueFirstExisting(selectors: string[], value: string, timeout = 15000): Promise<void> {
+  await waitForExisting(selectors, timeout);
+
+  let lastError: Error | undefined;
   for (const selector of selectors) {
     const el = await $(selector);
-    if (await el.isExisting()) {
+    if (!(await el.isExisting())) continue;
+
+    try {
       await el.waitForDisplayed({ timeout });
-      await el.click();
-      await el.clearValue();
-      await el.setValue(value);
-      // confirm that value has been set
-      if ((await el.getValue()) !== value) {
-        throw new Error(`Failed to set value "${value}" for selector "${selector}"`);
+      await el.waitForEnabled({ timeout });
+
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await el.click();
+        try {
+          await el.clearValue();
+        } catch {
+          // Some inputs do not support clearValue reliably.
+        }
+        await el.setValue(value);
+        if ((await el.getValue()) === value) return;
+        await browser.pause(200);
       }
-      return;
+
+      lastError = new Error(`Failed to set value "${value}" for selector "${selector}"`);
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
     }
   }
-  throw new Error(`No input selector matched: ${selectors.join(', ')}`);
+
+  throw lastError ?? new Error(`No input selector matched: ${selectors.join(', ')}`);
 }

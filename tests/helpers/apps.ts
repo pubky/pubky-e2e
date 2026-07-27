@@ -36,24 +36,35 @@ async function setNativeFieldValue(selector: string, value: string): Promise<boo
   }
 }
 
-async function getUsernameField(selector: string) {
-  const fields = await $$(selector);
+async function getBasicAuthUsernameField() {
+  // Prefer fields scoped to the auth alert so we never type into Safari's URL bar.
+  const scopedSelectors = [
+    '//XCUIElementTypeAlert//XCUIElementTypeTextField',
+    '//XCUIElementTypeSheet//XCUIElementTypeTextField',
+    '//*[contains(@name, "Sign in") or contains(@label, "Sign in")]//XCUIElementTypeTextField',
+  ];
+
+  for (const selector of scopedSelectors) {
+    const fields = await $$(selector);
+    if ((await fields.length) > 0) return fields[0];
+  }
+
+  // Fallback: among all text fields, skip Safari's address bar (usually index 0).
+  const fields = await $$('//XCUIElementTypeTextField');
   const fieldsLength = await fields.length;
   if (fieldsLength === 0) return null;
-  // prefer the second field (username), the first appears to be the browser URL field
   return fieldsLength > 1 ? fields[1] : fields[0];
 }
 
 async function setNativeUsernameFieldValue(value: string): Promise<boolean> {
-  const selector = '//XCUIElementTypeTextField[1]';
   try {
-    const initialUsernameField = await getUsernameField(selector);
+    const initialUsernameField = await getBasicAuthUsernameField();
     if (!initialUsernameField) return false;
 
     await initialUsernameField.click();
 
     // Re-query after focusing because keyboard/prompt transitions can recreate elements.
-    const usernameField = await getUsernameField(selector);
+    const usernameField = await getBasicAuthUsernameField();
     if (!usernameField) return false;
 
     try {
@@ -82,22 +93,97 @@ async function clickNativeElement(selector: string, attempts = 2): Promise<boole
   return false;
 }
 
+function stagingUrlWithBasicAuth(): string {
+  const baseUrl = env.pubkyAppBaseUrl;
+  if (!env.stagingBasicAuthUsername || !env.stagingBasicAuthPassword) return baseUrl;
+  if (!baseUrl.includes('staging')) return baseUrl;
+
+  try {
+    const url = new URL(baseUrl);
+    url.username = env.stagingBasicAuthUsername;
+    url.password = env.stagingBasicAuthPassword;
+    return url.toString();
+  } catch {
+    return baseUrl;
+  }
+}
+
+async function dismissSafariFeatureTips(): Promise<void> {
+  if (!isIOS()) return;
+
+  // Fresh sims can show a one-time tip on Appium's initial Safari page.
+  await switchToNativeContext();
+  try {
+    const tips = await $$(
+      '//XCUIElementTypeStaticText[contains(@name, "View Bookmarks") or contains(@label, "View Bookmarks")]',
+    );
+    if ((await tips.length) === 0) return;
+
+    const closeButtons = await $$('//XCUIElementTypeButton[@name="Close"]');
+    if ((await closeButtons.length) === 0) return;
+    await closeButtons[0].click();
+  } catch {
+    // Tip may not be present.
+  } finally {
+    await switchToWebviewContext();
+  }
+}
+
 async function maybeHandleIosSafariBasicAuthPrompt(): Promise<void> {
   const hasCreds = !!env.stagingBasicAuthUsername && !!env.stagingBasicAuthPassword;
   const isStagingTarget = env.pubkyAppBaseUrl.includes('staging');
   if (!isIOS() || !hasCreds || !isStagingTarget) return;
 
-  const passwordSelector = '//XCUIElementTypeSecureTextField[1]';
+  const passwordSelector = '//XCUIElementTypeSecureTextField';
   const submitButtonSelector = '//XCUIElementTypeButton[@name="Sign In"]';
 
-  const fillAndSubmit = async (): Promise<boolean> => {
-    const usernameSet = await setNativeUsernameFieldValue(env.stagingBasicAuthUsername);
-    if (!usernameSet) return false;
-    const passwordSet = await setNativeFieldValue(passwordSelector, env.stagingBasicAuthPassword);
-    if (!passwordSet) return false;
-    return clickNativeElement(submitButtonSelector);
-  };
+  await switchToNativeContext();
 
+  // Only cancel non-auth sheets. Never tap Cancel while Sign In is visible.
+  try {
+    const signInButtons = await $$(submitButtonSelector);
+    if ((await signInButtons.length) === 0) {
+      const cancelButtons = await $$('//XCUIElementTypeButton[@name="Cancel"]');
+      if ((await cancelButtons.length) > 0) {
+        await cancelButtons[0].click();
+        await browser.pause(300);
+      }
+    }
+  } catch {
+    // Best-effort.
+  }
+
+  // Wait briefly for the native Safari auth prompt when it appears.
+  try {
+    await browser.waitUntil(
+      async () => {
+        const passwordFields = await $$(passwordSelector);
+        const submitButtons = await $$(submitButtonSelector);
+        return (await passwordFields.length) > 0 && (await submitButtons.length) > 0;
+      },
+      { timeout: 5000, interval: 250 },
+    );
+  } catch {
+    await switchToWebviewContext();
+    return;
+  }
+
+  const usernameSet = await setNativeUsernameFieldValue(env.stagingBasicAuthUsername);
+  if (!usernameSet) {
+    await switchToWebviewContext();
+    return;
+  }
+  const passwordSet = await setNativeFieldValue(passwordSelector, env.stagingBasicAuthPassword);
+  if (!passwordSet) {
+    await switchToWebviewContext();
+    return;
+  }
+  await clickNativeElement(submitButtonSelector);
+  await browser.pause(500);
+  await switchToWebviewContext();
+}
+
+export async function switchToNativeContext(): Promise<void> {
   try {
     const contexts = await browser.getContexts();
     const nativeContext = contexts.find((ctx) => contextName(ctx) === 'NATIVE_APP');
@@ -107,10 +193,9 @@ async function maybeHandleIosSafariBasicAuthPrompt(): Promise<void> {
   } catch {
     // Continue with current context as a fallback.
   }
+}
 
-  const submitted = await fillAndSubmit();
-  if (!submitted) return;
-
+export async function switchToWebviewContext(): Promise<void> {
   try {
     const contexts = await browser.getContexts();
     const webviewContext = contexts.find((ctx) => contextName(ctx) !== 'NATIVE_APP');
@@ -118,25 +203,136 @@ async function maybeHandleIosSafariBasicAuthPrompt(): Promise<void> {
       await browser.switchContext(webviewContext as never);
     }
   } catch {
-    // Safe to continue; subsequent browser commands may restore context.
+    // Continue with current context as a fallback.
   }
 }
 
+export async function dismissIosSystemDialogs(): Promise<void> {
+  if (!isIOS()) return;
+
+  await switchToNativeContext();
+
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    let dismissed = false;
+
+    try {
+      await browser.execute('mobile: dismissAlert');
+      dismissed = true;
+    } catch {
+      // No alert API target available.
+    }
+
+    const dismissSelectors = [
+      '//XCUIElementTypeButton[@name="Not Now"]',
+      '//XCUIElementTypeButton[@name="Don’t Allow"]',
+      '//XCUIElementTypeButton[@name="Don\'t Allow"]',
+      '//XCUIElementTypeButton[@name="Later"]',
+      // Leftover "Open in Pubky Ring?" prompts use Cancel (basic auth uses Sign In).
+      '//XCUIElementTypeButton[@name="Cancel"]',
+    ];
+
+    for (const selector of dismissSelectors) {
+      try {
+        const buttons = await $$(selector);
+        if ((await buttons.length) === 0) continue;
+        await buttons[0].click();
+        dismissed = true;
+        break;
+      } catch {
+        // Best-effort dismissal of system prompts.
+      }
+    }
+
+    if (!dismissed) break;
+    await browser.pause(300);
+  }
+
+  await switchToWebviewContext();
+}
+
+export async function confirmIosOpenInAppPrompt(): Promise<void> {
+  if (!isIOS()) return;
+
+  await switchToNativeContext();
+
+  const openSelectors = [
+    '//XCUIElementTypeButton[@name="Open"]',
+    '//XCUIElementTypeButton[@name="Allow"]',
+  ];
+
+  for (const selector of openSelectors) {
+    try {
+      const buttons = await $$(selector);
+      if ((await buttons.length) === 0) continue;
+      await buttons[0].click();
+      return;
+    } catch {
+      // Prompt may not be present.
+    }
+  }
+}
+
+export async function openRingViaDeeplink(deeplink: string): Promise<void> {
+  if (!deeplink) {
+    throw new Error('Missing Pubky Ring deeplink');
+  }
+
+  try {
+    await browser.execute('mobile: deepLink', {
+      url: deeplink,
+      bundleId: env.ringAppBundleId,
+    });
+  } catch {
+    // Fallback for drivers that only accept url.
+    await browser.execute('mobile: deepLink', { url: deeplink });
+  }
+}
+
+export async function waitForRingAppOrConfirmOpenPrompt(timeout = 60000): Promise<void> {
+  await browser.waitUntil(
+    async () => {
+      if (isIOS()) {
+        await confirmIosOpenInAppPrompt();
+        const appInfo = (await browser.execute('mobile: activeAppInfo')) as { bundleId?: string };
+        if (appInfo?.bundleId === env.ringAppBundleId) {
+          await switchToNativeContext();
+          return true;
+        }
+      }
+      return false;
+    },
+    {
+      timeout,
+      interval: 500,
+      timeoutMsg: `Timed out waiting for app in foreground: ${env.ringAppBundleId}`,
+    },
+  );
+}
+
 export async function openPubkyApp(): Promise<void> {
-  await browser.url(env.pubkyAppBaseUrl);
+  await dismissSafariFeatureTips();
+  // Prefer credentials in the URL to avoid flaky native Safari auth prompts.
+  await browser.url(stagingUrlWithBasicAuth());
+  await maybeHandleIosSafariBasicAuthPrompt();
 }
 
 export async function openPubkyAppWithBasicAuth(): Promise<void> {
   await openPubkyApp();
-  await maybeHandleIosSafariBasicAuthPrompt();
+  // Dismiss leftover non-auth system prompts only (e.g. Save Password).
+  await switchToNativeContext();
+  try {
+    const notNow = await $$('//XCUIElementTypeButton[@name="Not Now"]');
+    if ((await notNow.length) > 0) await notNow[0].click();
+  } catch {
+    // Best-effort.
+  }
+  await switchToWebviewContext();
 }
 
 export async function maybeCleanupPubkySessionStateAndReload(): Promise<void> {
-  // await switchToMobileBrowser();
-  // await openPubkyAppWithBasicAuth();
+  await switchToWebviewContext();
 
-  const currentUrl = await browser.getUrl();
-  if (currentUrl.includes('/home')) {
+  try {
     await browser.execute(() => {
       try {
         window.localStorage.clear();
@@ -152,15 +348,18 @@ export async function maybeCleanupPubkySessionStateAndReload(): Promise<void> {
         console.error('Error cleaning indexedDB database:', error);
       }
     });
+  } catch {
+    // Page may not be ready for script execution yet.
   }
 
   await browser.refresh();
-  // await switchToMobileBrowser();
+  await switchToWebviewContext();
 }
 
 export async function switchToPubkyRing(): Promise<void> {
   if (isIOS()) {
     await browser.execute('mobile: activateApp', { bundleId: env.ringAppBundleId });
+    await switchToNativeContext();
     return;
   }
 }
@@ -168,6 +367,7 @@ export async function switchToPubkyRing(): Promise<void> {
 export async function switchToMobileBrowser(): Promise<void> {
   if (isIOS()) {
     await browser.execute('mobile: activateApp', { bundleId: env.safariBundleId });
+    await switchToWebviewContext();
     return;
   }
 }
@@ -192,6 +392,13 @@ export async function waitForAppInForeground(appIdentifier: string, timeout = 30
       timeoutMsg: `Timed out waiting for app in foreground: ${appIdentifier}`,
     },
   );
+
+  if (isIOS() && appIdentifier === env.ringAppBundleId) {
+    await switchToNativeContext();
+  }
+  if (isIOS() && appIdentifier === env.safariBundleId) {
+    await switchToWebviewContext();
+  }
 }
 
 export async function waitForUrlPart(urlPart: string, timeout = 60000): Promise<void> {

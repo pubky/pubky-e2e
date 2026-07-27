@@ -18,7 +18,7 @@ export const env = {
   pubkyAppBaseUrl: requireEnv('PUBKY_APP_BASE_URL'),
   iosDeviceName: optionalEnv('IOS_DEVICE_NAME', 'iPhone 15'),
   iosPlatformVersion: optionalEnv('IOS_PLATFORM_VERSION', '18.0'),
-  iosRingAppPath: optionalEnv('IOS_RING_APP_PATH', './pubky-ring.app'),
+  iosRingAppPath: optionalEnv('IOS_RING_APP_PATH', './pubkyring.app'),
   safariBundleId: optionalEnv('SAFARI_BUNDLE_ID', 'com.apple.mobilesafari'),
   ringAppBundleId: optionalEnv('RING_APP_BUNDLE_ID', 'app.pubkyring'),
   bitkitAppPackage: optionalEnv('BITKIT_APP_PACKAGE', 'to.synonym.bitkit'),
@@ -27,7 +27,4 @@ export const env = {
   stagingSmsBypassNumber: optionalEnv('STAGING_SMS_BYPASS_NUMBER'),
   stagingSmsBypassCode: optionalEnv('STAGING_SMS_BYPASS_CODE'),
   ringExistingProfileSeedPhrase: optionalEnv('RING_EXISTING_PROFILE_SEED_PHRASE'),
-  firstProfileName: optionalEnv('TEST_PROFILE_NAME', 'WDIO E2E User'),
-  firstProfileBio: optionalEnv('TEST_PROFILE_BIO', 'Created by pubky-e2e'),
-  firstPostContent: optionalEnv('TEST_FIRST_POST_CONTENT', `E2E post ${Date.now()}`),
 };

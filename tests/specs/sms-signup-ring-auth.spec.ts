@@ -1,5 +1,5 @@
 import { env } from '../../config/env';
-import { maybeCleanupPubkySessionStateAndReload, openPubkyAppWithBasicAuth, switchToMobileBrowser, waitForAppInForeground } from '../helpers/apps';
+import { maybeCleanupPubkySessionStateAndReload, openPubkyAppWithBasicAuth, switchToMobileBrowser, waitForAppInForeground, waitForRingAppOrConfirmOpenPrompt } from '../helpers/apps';
 import { pubkyAppPage } from '../pageobjects/pubky-app.page';
 import { pubkyRingPage } from '../pageobjects/pubky-ring.page';
 
@@ -18,13 +18,18 @@ describe('SMS signup via Pubky Ring', () => {
     await pubkyAppPage.openLandingPage();
     await pubkyAppPage.goToHumanOnboardingFromLanding();
     await pubkyAppPage.startSmsSignUpFlow(env.stagingSmsBypassNumber);
-    await pubkyAppPage.waitUntilScanScreen();
+    await pubkyAppPage.continueWithPubkyRing();
     await pubkyAppPage.tapAuthoriseWithRing();
-
-    await waitForAppInForeground(env.ringAppBundleId);
+    await waitForRingAppOrConfirmOpenPrompt(60000);
     await pubkyRingPage.approveAuthorisationRequest();
 
     await switchToMobileBrowser();
-    await pubkyAppPage.completeProfileAndCreateFirstPost();
+    await waitForAppInForeground(env.safariBundleId, 60000);
+    const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    await pubkyAppPage.completeProfileAndCreateFirstPost({
+      profileName: `Pubky-E2E ${stamp}`,
+      profileBio: "Running 'sms-signup-ring-auth' E2E",
+      postContent: `Hello from 'sms-signup-ring-auth' E2E @ ${stamp}`,
+    });
   });
 });

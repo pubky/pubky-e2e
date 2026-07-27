@@ -1,6 +1,6 @@
 import { env } from '../../config/env';
+import { dismissIosSystemDialogs, openPubkyApp, openRingViaDeeplink, waitForUrlPart } from '../helpers/apps';
 import { clickFirstExisting, setValueFirstExisting, waitForEnabled, waitForExisting } from '../helpers/ui';
-import { openPubkyApp, waitForUrlPart } from '../helpers/apps';
 
 export class PubkyAppPage {
   async dismissWelcomeModalIfPresent(): Promise<void> {
@@ -39,6 +39,8 @@ export class PubkyAppPage {
     await waitForExisting(selectors, 20000);
     await clickFirstExisting(selectors);
     await waitForUrlPart('/onboarding/human');
+    // Safari may show "Save Password?" after basic auth; dismiss before SMS UI.
+    await dismissIosSystemDialogs();
   }
 
   async goToSignInFromLanding(): Promise<void> {
@@ -86,6 +88,27 @@ export class PubkyAppPage {
     await waitForUrlPart('/onboarding/scan');
   }
 
+  async continueWithPubkyRing(): Promise<void> {
+    await browser.waitUntil(
+      async () => {
+        const current = await browser.getUrl();
+        return current.includes('/onboarding/install') || current.includes('/onboarding/scan');
+      },
+      { timeout: 60000, interval: 1000 },
+    );
+
+    const currentUrl = await browser.getUrl();
+    if (currentUrl.includes('/onboarding/install')) {
+      await clickFirstExisting([
+        '#continue-with-pubky-ring-btn',
+        '//button[contains(., "Continue with Pubky Ring")]',
+        '//button[contains(., "Continue with")]',
+      ]);
+    }
+
+    await this.waitUntilScanScreen();
+  }
+
   async continueWithBrowserKeys(): Promise<void> {
     await browser.waitUntil(
       async () => {
@@ -104,10 +127,65 @@ export class PubkyAppPage {
   }
 
   async tapAuthoriseWithRing(): Promise<void> {
-    await clickFirstExisting(['[data-testid="button"]']);
+    const authorizeSelectors = [
+      '[data-testid="button"]',
+      '//button[contains(., "Authorize with Pubky Ring")]',
+      '//button[contains(., "Authorize")]',
+    ];
+    await waitForEnabled(authorizeSelectors, 60000);
+
+    // Safari under Appium often cannot hand off custom URL schemes.
+    // Read the auth deeplink from React state, then open Ring via Appium.
+    const capturedDeeplink = await browser.execute(() => {
+      const button = document.querySelector('[data-testid="button"]');
+      if (!button) return null;
+
+      const fibreKey = Object.keys(button).find(
+        (key) => key.startsWith('__reactFiber') || key.startsWith('__reactInternalInstance'),
+      );
+      if (!fibreKey) return null;
+
+      type Fibre = {
+        memoizedState?: { memoizedState?: unknown; next?: Fibre['memoizedState'] } | null;
+        return?: Fibre | null;
+        child?: Fibre | null;
+        sibling?: Fibre | null;
+      };
+
+      const visit = (fibre: Fibre | null | undefined, depth: number): string | null => {
+        if (!fibre || depth > 80) return null;
+
+        let hook = fibre.memoizedState;
+        while (hook) {
+          const value = hook.memoizedState;
+          if (typeof value === 'string' && /^(pubkyauth|pubkyring):/i.test(value)) {
+            return value;
+          }
+          hook = hook.next ?? null;
+        }
+
+        return visit(fibre.child, depth + 1) || visit(fibre.sibling, depth + 1) || visit(fibre.return, depth + 1);
+      };
+
+      return visit((button as unknown as Record<string, Fibre>)[fibreKey], 0);
+    });
+
+    if (capturedDeeplink && /^(pubkyauth|pubkyring):/i.test(capturedDeeplink)) {
+      await openRingViaDeeplink(capturedDeeplink);
+      return;
+    }
+
+    // Fallback: click the in-page authorize control and hope Safari hands off.
+    await clickFirstExisting(authorizeSelectors);
   }
 
-  async completeProfileAndCreateFirstPost(): Promise<void> {
+  async completeProfileAndCreateFirstPost(options: {
+    profileName: string;
+    profileBio: string;
+    postContent: string;
+  }): Promise<void> {
+    const { profileName, profileBio, postContent } = options;
+
     await browser.waitUntil(
       async () => {
         const current = await browser.getUrl();
@@ -140,8 +218,8 @@ export class PubkyAppPage {
     }
 
     await waitForUrlPart('/onboarding/profile');
-    await setValueFirstExisting(['#profile-name-input'], env.firstProfileName);
-    await setValueFirstExisting(['#profile-bio-input'], env.firstProfileBio);
+    await setValueFirstExisting(['#profile-name-input'], profileName);
+    await setValueFirstExisting(['#profile-bio-input'], profileBio);
     await clickFirstExisting(['#profile-finish-btn']);
 
     await browser.waitUntil(
@@ -154,7 +232,10 @@ export class PubkyAppPage {
 
     await this.dismissWelcomeModalIfPresent();
 
-    await setValueFirstExisting(['[data-cy="home-post-input"] textarea', '[data-cy="home-post-input"]'], env.firstPostContent);
+    const postInputSelectors = ['[data-cy="home-post-input"] textarea', '[data-cy="home-post-input"]'];
+    await waitForExisting(postInputSelectors, 20000);
+    await waitForEnabled(postInputSelectors, 10000);
+    await setValueFirstExisting(postInputSelectors, postContent);
     const postButtonSelectors = [
       '[data-cy="post-input-action-bar-post"]',
       '//button[contains(., "Post")]',

@@ -3,3 +3,4 @@ artifacts
 .env
 dist
 *.log
+*.app
