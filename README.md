@@ -184,7 +184,7 @@ npm run check:prerequisites
 ## CI direction
 
 - Primary target is the iOS simulator in GitHub Actions (`macos-26`, Xcode 26, iPhone 17) against staging.
-- `.github/workflows/e2e-ios-simulator.yml` is `workflow_dispatch` only. Optional inputs: `spec`, `ring_ref`, and `skip_ring_build`.
+- `.github/workflows/e2e-ios-simulator.yml` runs on pull requests and `workflow_dispatch`. Optional dispatch inputs: `spec`, `ring_ref`, and `skip_ring_build`. A pull request run checks browser-key signup when the SMS secrets exist, then runs one Ring auth spec.
 - Failure screenshots, page source, Appium logs, and simulator logs are uploaded as `e2e-ios-artefacts`.
 - Planned next execution profiles:
   - Local real iOS device connected to a developer machine.

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { env } from './env';
 
-const artifactsDir = path.resolve(__dirname, '../artifacts');
+const artifactsDir = path.resolve(process.env.WDIO_ARTIFACTS_DIR || path.resolve(__dirname, '../artifacts'));
 const appiumLogFiltersPath = path.resolve(__dirname, '../.appium-log-filters.json');
 
 function secretValues(): string[] {

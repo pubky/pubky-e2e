@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       spec:
-        description: 'Spec path to run (blank runs every spec)'
+        description: 'Spec path to run (blank runs a browser-keys check, then one Ring auth spec)'
         required: false
         type: string
         default: ''
@@ -18,11 +18,13 @@ on:
         required: false
         type: boolean
         default: false
+  pull_request:
 
 jobs:
   e2e-ios-simulator:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-26
-    timeout-minutes: 120
+    timeout-minutes: 150
     env:
       PUBKY_APP_BASE_URL: https://staging.pubky.app
       IOS_DEVICE_NAME: iPhone 17
@@ -34,8 +36,9 @@ jobs:
       STAGING_SMS_BYPASS_NUMBER: ${{ secrets.STAGING_SMS_BYPASS_NUMBER }}
       STAGING_SMS_BYPASS_CODE: ${{ secrets.STAGING_SMS_BYPASS_CODE }}
       RING_EXISTING_PROFILE_SEED_PHRASE: ${{ secrets.RING_EXISTING_PROFILE_SEED_PHRASE }}
-      E2E_SPEC: ${{ inputs.spec }}
-      RING_REF: ${{ inputs.ring_ref }}
+      REQUESTED_SPEC: ${{ inputs.spec }}
+      SKIP_RING_INPUT: ${{ inputs.skip_ring_build }}
+      RING_REF: ${{ inputs.ring_ref || 'main' }}
 
     steps:
       - name: Checkout repository
@@ -50,7 +53,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Require staging basic auth secrets
+      - name: Choose specs from available secrets
+        id: plan
         run: |
           set -euo pipefail
           missing=()
@@ -66,32 +70,94 @@ jobs:
             exit 1
           fi
 
-          spec="${E2E_SPEC}"
+          can_sms=true
           sms_missing=()
           if [ -z "${STAGING_SMS_BYPASS_NUMBER}" ]; then
             sms_missing+=("STAGING_SMS_BYPASS_NUMBER")
+            can_sms=false
           fi
           if [ -z "${STAGING_SMS_BYPASS_CODE}" ]; then
             sms_missing+=("STAGING_SMS_BYPASS_CODE")
+            can_sms=false
           fi
           if [ "${#sms_missing[@]}" -gt 0 ]; then
             echo "SMS secrets not set: ${sms_missing[*]}"
             echo "sms-signup-browser-keys and sms-signup-ring-auth cannot pass without them."
-            case "${spec}" in
-              *sms-signup*)
-                exit 1
-                ;;
-            esac
+          else
+            echo "SMS secrets are set."
           fi
+
+          can_seed=true
           if [ -z "${RING_EXISTING_PROFILE_SEED_PHRASE}" ]; then
+            can_seed=false
             echo "RING_EXISTING_PROFILE_SEED_PHRASE is not set."
             echo "ring-existing-key-signin cannot pass without it."
-            case "${spec}" in
-              *ring-existing-key*)
-                exit 1
-                ;;
-            esac
+          else
+            echo "RING_EXISTING_PROFILE_SEED_PHRASE is set."
           fi
+
+          requested="${REQUESTED_SPEC}"
+          case "${requested}" in
+            ""|tests/specs/sms-signup-browser-keys.spec.ts|tests/specs/sms-signup-ring-auth.spec.ts|tests/specs/ring-existing-key-signin.spec.ts|tests/specs/lightning-signup-bitkit.spec.ts)
+              ;;
+            *)
+              echo "Unsupported spec path: ${requested}"
+              exit 1
+              ;;
+          esac
+
+          run_browser=false
+          ring_spec=""
+          skip_ring=false
+          if [ "${SKIP_RING_INPUT}" = "true" ]; then
+            skip_ring=true
+          fi
+
+          case "${requested}" in
+            tests/specs/sms-signup-browser-keys.spec.ts)
+              if [ "${can_sms}" != "true" ]; then
+                exit 1
+              fi
+              run_browser=true
+              skip_ring=true
+              ;;
+            tests/specs/sms-signup-ring-auth.spec.ts)
+              if [ "${can_sms}" != "true" ]; then
+                exit 1
+              fi
+              ring_spec="${requested}"
+              ;;
+            tests/specs/ring-existing-key-signin.spec.ts)
+              if [ "${can_seed}" != "true" ]; then
+                exit 1
+              fi
+              ring_spec="${requested}"
+              ;;
+            tests/specs/lightning-signup-bitkit.spec.ts)
+              ring_spec="${requested}"
+              skip_ring=true
+              ;;
+            "")
+              if [ "${can_sms}" = "true" ]; then
+                run_browser=true
+                ring_spec="tests/specs/sms-signup-ring-auth.spec.ts"
+              elif [ "${can_seed}" = "true" ]; then
+                ring_spec="tests/specs/ring-existing-key-signin.spec.ts"
+              else
+                echo "No Ring auth spec can run. Set the SMS bypass secrets or RING_EXISTING_PROFILE_SEED_PHRASE."
+                exit 1
+              fi
+              ;;
+          esac
+
+          echo "Browser-keys sanity check: ${run_browser}"
+          echo "Ring spec: ${ring_spec:-<none>}"
+          echo "Skip Ring build: ${skip_ring}"
+          {
+            echo "run_browser=${run_browser}"
+            echo "ring_spec=${ring_spec}"
+            echo "skip_ring=${skip_ring}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Set up Xcode
         uses: maxim-lobanov/setup-xcode@v1
@@ -136,15 +202,27 @@ jobs:
           xcrun simctl boot "${SIM_UDID}" || true
           xcrun simctl bootstatus "${SIM_UDID}" -b
 
+      - name: Install Appium XCUITest driver
+        run: npx appium driver install xcuitest@12.19.1
+
+      - name: Run prerequisite checks
+        run: npm run check:prerequisites
+
+      - name: Run browser-keys sanity check
+        if: success() && steps.plan.outputs.run_browser == 'true'
+        env:
+          WDIO_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts/browser-keys
+        run: npx wdio run ./config/wdio.ios.simulator.conf.ts --spec tests/specs/sms-signup-browser-keys.spec.ts
+
       - name: Checkout Pubky Ring
-        if: inputs.skip_ring_build != true
+        if: success() && steps.plan.outputs.skip_ring != 'true'
         run: |
           set -euo pipefail
           git clone --depth 1 --branch "${RING_REF}" https://github.com/pubky/pubky-ring.git pubky-ring
           echo "RING_SHA=$(git -C pubky-ring rev-parse HEAD)" >> "${GITHUB_ENV}"
 
       - name: Restore built Ring simulator app
-        if: inputs.skip_ring_build != true
+        if: success() && steps.plan.outputs.skip_ring != 'true'
         id: ring-app-cache
         uses: actions/cache@v4
         with:
@@ -152,7 +230,7 @@ jobs:
           key: pubkyring-ios-sim-${{ env.RING_SHA }}-xcode26
 
       - name: Cache Pubky Ring CocoaPods
-        if: inputs.skip_ring_build != true && steps.ring-app-cache.outputs.cache-hit != 'true'
+        if: success() && steps.plan.outputs.skip_ring != 'true' && steps.ring-app-cache.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: pubky-ring/ios/Pods
@@ -161,7 +239,7 @@ jobs:
             ${{ runner.os }}-pubkyring-pods-
 
       - name: Build Pubky Ring for the iOS simulator
-        if: inputs.skip_ring_build != true && steps.ring-app-cache.outputs.cache-hit != 'true'
+        if: success() && steps.plan.outputs.skip_ring != 'true' && steps.ring-app-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           if ! command -v yarn >/dev/null 2>&1; then
@@ -187,7 +265,7 @@ jobs:
             "${GITHUB_WORKSPACE}/.ring-app-cache/pubkyring.app"
 
       - name: Install Pubky Ring on the simulator
-        if: inputs.skip_ring_build != true
+        if: success() && steps.plan.outputs.skip_ring != 'true'
         run: |
           set -euo pipefail
           if [ ! -d ".ring-app-cache/pubkyring.app" ]; then
@@ -197,22 +275,15 @@ jobs:
           rm -rf ./pubkyring.app
           cp -R .ring-app-cache/pubkyring.app ./pubkyring.app
           xcrun simctl install "${IOS_UDID}" ./pubkyring.app
-          echo "Installed $(defaults read "${PWD}/pubkyring.app/Info" CFBundleIdentifier) $(defaults read "${PWD}/pubkyring.app/Info" CFBundleShortVersionString)"
+          defaults read "${PWD}/pubkyring.app/Info" CFBundleIdentifier
+          defaults read "${PWD}/pubkyring.app/Info" CFBundleShortVersionString
 
-      - name: Install Appium XCUITest driver
-        run: npx appium driver install xcuitest@12.19.1
-
-      - name: Run prerequisite checks
-        run: npm run check:prerequisites
-
-      - name: Run iOS simulator E2E tests against staging
-        run: |
-          set -euo pipefail
-          args=()
-          if [ -n "${E2E_SPEC}" ]; then
-            args+=(--spec "${E2E_SPEC}")
-          fi
-          npx wdio run ./config/wdio.ios.simulator.conf.ts "${args[@]}"
+      - name: Run Ring auth spec
+        if: success() && steps.plan.outputs.skip_ring != 'true' && steps.plan.outputs.ring_spec != ''
+        env:
+          WDIO_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts/ring-auth
+          RING_SPEC: ${{ steps.plan.outputs.ring_spec }}
+        run: npx wdio run ./config/wdio.ios.simulator.conf.ts --spec "${RING_SPEC}"
 
       - name: Collect simulator logs
         if: failure()
