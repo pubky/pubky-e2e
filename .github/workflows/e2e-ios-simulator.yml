@@ -20,6 +20,20 @@ jobs:
       STAGING_BASIC_AUTH_PASSWORD: ${{ secrets.STAGING_BASIC_AUTH_PASSWORD }}
       STAGING_SMS_BYPASS_NUMBER: ${{ secrets.STAGING_SMS_BYPASS_NUMBER }}
       RING_EXISTING_PROFILE_SEED_PHRASE: ${{ secrets.RING_EXISTING_PROFILE_SEED_PHRASE }}
+      BITCOIN_NETWORK: regtest
+      BITKIT_E2E_BACKEND: network
+      REGTEST_ELECTRUM_URL: ssl://electrs.bitkit.stag0.blocktank.to:9999
+      PAYKIT_SERVER_URL: https://paykit.staging.pubky.app
+      LOCK_SERVER_PUBKY: ${{ secrets.LOCK_SERVER_PUBKY }}
+      LOCKS_CREATOR_SEED_PHRASE: ${{ secrets.LOCKS_CREATOR_SEED_PHRASE }}
+      BITKIT_RESTORE_MNEMONIC: ${{ secrets.BITKIT_RESTORE_MNEMONIC }}
+      LOCKS_PRICE_SATS: "1000"
+      LOCKS_MIN_BALANCE_SATS: "5000"
+      LOCKS_FUNDING_TIMEOUT_MS: "600000"
+      IOS_BITKIT_BUNDLE_ID: to.bitkit
+      IOS_BITKIT_APP_PATH: ./Bitkit.app
+      ANDROID_BITKIT_APP_ID: to.bitkit.dev
+      E2E_PLATFORM: ios
 
     steps:
       - name: Checkout repository

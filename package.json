@@ -7,6 +7,7 @@
     "e2e:ios": "wdio run ./config/wdio.ios.simulator.conf.ts",
     "e2e:ios:staging": "cross-env PUBKY_APP_BASE_URL=https://staging.pubky.app npm run e2e:ios",
     "e2e:ios:production": "cross-env PUBKY_APP_BASE_URL=https://pubky.app npm run e2e:ios",
+    "e2e:android": "cross-env E2E_PLATFORM=android wdio run ./config/wdio.android.emulator.conf.ts",
     "check:prerequisites": "tsx ./scripts/check-prerequisites.ts"
   },
   "keywords": [

@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import { sharedConfig } from './wdio.shared.conf';
 import { env } from './env';
 
-const ringAppAbsolutePath = path.resolve(process.cwd(), env.iosRingAppPath);
-const hasRingAppArtifact = fs.existsSync(ringAppAbsolutePath);
+const otherApps = [env.iosRingAppPath, env.iosBitkitAppPath]
+  .map((appPath) => path.resolve(process.cwd(), appPath))
+  .filter((appPath) => fs.existsSync(appPath));
 
 export const config = {
   ...sharedConfig,
@@ -18,10 +19,10 @@ export const config = {
       'appium:noReset': false,
       'appium:fullReset': false,
       'appium:newCommandTimeout': 300,
-      ...(hasRingAppArtifact
+      ...(otherApps.length > 0
         ? {
-            // Prebuilt Ring simulator app manually placed in repo root.
-            'appium:otherApps': ringAppAbsolutePath,
+            // Prebuilt simulator apps placed in the repo (Ring, and Bitkit for the Locks scenario).
+            'appium:otherApps': otherApps.length === 1 ? otherApps[0] : otherApps,
           }
         : {}),
     },

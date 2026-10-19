@@ -1,8 +1,33 @@
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { env } from '../../config/env';
+
+const execFileAsync = promisify(execFile);
 
 function isIOS(): boolean {
   const platformName = String(browser.capabilities.platformName || '').toLowerCase();
   return platformName === 'ios';
+}
+
+function isAndroid(): boolean {
+  const platformName = String(browser.capabilities.platformName || '').toLowerCase();
+  return platformName === 'android';
+}
+
+export function bitkitAppId(): string {
+  return isAndroid() ? env.androidBitkitAppId : env.iosBitkitBundleId;
+}
+
+/** Bitkit's local E2E backend always dials electrum on port 60001. */
+export function localRegtestElectrumHost(electrumUrl: string): string | null {
+  try {
+    const parsed = new URL(electrumUrl);
+    if (parsed.protocol !== 'tcp:' || parsed.port !== '60001' || !parsed.hostname) return null;
+    return parsed.hostname;
+  } catch {
+    return null;
+  }
 }
 
 function contextName(context: unknown): string {
@@ -316,6 +341,16 @@ export async function openPubkyApp(): Promise<void> {
   await maybeHandleIosSafariBasicAuthPrompt();
 }
 
+export async function openPubkyPath(pathname: string): Promise<void> {
+  const authenticated = new URL(stagingUrlWithBasicAuth());
+  const target = new URL(pathname, authenticated.origin);
+  target.username = authenticated.username;
+  target.password = authenticated.password;
+  target.pathname = pathname.startsWith('/') ? pathname : `/${pathname}`;
+  await browser.url(target.toString());
+  await maybeHandleIosSafariBasicAuthPrompt();
+}
+
 export async function openPubkyAppWithBasicAuth(): Promise<void> {
   await openPubkyApp();
   // Dismiss leftover non-auth system prompts only (e.g. Save Password).
@@ -360,7 +395,6 @@ export async function switchToPubkyRing(): Promise<void> {
   if (isIOS()) {
     await browser.execute('mobile: activateApp', { bundleId: env.ringAppBundleId });
     await switchToNativeContext();
-    return;
   }
 }
 
@@ -370,10 +404,79 @@ export async function switchToMobileBrowser(): Promise<void> {
     await switchToWebviewContext();
     return;
   }
+  if (isAndroid()) {
+    await browser.execute('mobile: activateApp', { appId: env.androidBrowserPackage });
+    await switchToWebviewContext();
+  }
+}
+
+async function launchIosBitkitWithRegtestEnv(bundleId: string): Promise<void> {
+  if (env.bitkitE2eBackend !== 'local') return;
+  const host = localRegtestElectrumHost(env.regtestElectrumUrl);
+  if (!host) {
+    throw new Error(
+      'BITKIT_E2E_BACKEND=local requires REGTEST_ELECTRUM_URL=tcp://<host>:60001. Bitkit always uses port 60001 in that mode.',
+    );
+  }
+
+  const childEnv = {
+    ...process.env,
+    SIMCTL_CHILD_E2E: 'true',
+    SIMCTL_CHILD_E2E_LOCAL_HOST: host,
+  };
+  try {
+    await execFileAsync('xcrun', ['simctl', 'terminate', 'booted', bundleId], { timeout: 20_000 }).catch(() => undefined);
+    await execFileAsync('xcrun', ['simctl', 'launch', 'booted', bundleId], { env: childEnv, timeout: 30_000 });
+    console.log(`Launched Bitkit on regtest electrum tcp://${host}:60001 (homegate http://${host}:6288).`);
+  } catch (error) {
+    console.warn(`Could not launch Bitkit via simctl with regtest env: ${String(error)}`);
+  }
+}
+
+export async function reinstallBitkit(): Promise<void> {
+  const appId = bitkitAppId();
+  const appPath = path.resolve(process.cwd(), isAndroid() ? env.androidBitkitAppPath : env.iosBitkitAppPath);
+  const target = isAndroid() ? { appId } : { bundleId: appId };
+  await browser.execute('mobile: terminateApp', target).catch(() => undefined);
+  await browser.execute('mobile: removeApp', target).catch(() => undefined);
+  await browser.execute('mobile: installApp', { app: appPath });
 }
 
 export async function switchToBitkit(): Promise<void> {
-  await browser.execute('mobile: activateApp', { appId: env.bitkitAppPackage });
+  const bundleId = bitkitAppId();
+  if (isIOS()) {
+    await browser.execute('mobile: activateApp', { bundleId });
+  } else {
+    await browser.execute('mobile: activateApp', { appId: bundleId });
+  }
+  await switchToNativeContext();
+}
+
+/** Reinstalls Bitkit and, on iOS local backend, starts it against the regtest electrum host. */
+export async function launchFreshBitkit(): Promise<void> {
+  await reinstallBitkit();
+  if (isIOS()) await launchIosBitkitWithRegtestEnv(bitkitAppId());
+  await switchToBitkit();
+}
+
+export async function openAppViaDeeplink(deeplink: string, bundleId = bitkitAppId()): Promise<void> {
+  if (!deeplink) throw new Error('Missing deeplink');
+  try {
+    await browser.execute('mobile: deepLink', { url: deeplink, bundleId, package: bundleId });
+  } catch {
+    await browser.execute('mobile: deepLink', { url: deeplink });
+  }
+  if (isIOS()) await confirmIosOpenInAppPrompt();
+  await switchToNativeContext();
+}
+
+/** iOS Bitkit only accepts grant auth on its own scheme. Android opens pubkyauth directly. */
+export function toBitkitAuthUrl(pubkyAuthUrl: string): string {
+  if (!isIOS()) return pubkyAuthUrl;
+  const prefix = 'pubkyauth://signin_grant?';
+  if (!pubkyAuthUrl.startsWith(prefix)) return pubkyAuthUrl;
+  const query = pubkyAuthUrl.slice(prefix.length);
+  return query ? `bitkit://pubky-auth/signin?${query}` : pubkyAuthUrl;
 }
 
 export async function waitForAppInForeground(appIdentifier: string, timeout = 30000): Promise<void> {
@@ -398,6 +501,9 @@ export async function waitForAppInForeground(appIdentifier: string, timeout = 30
   }
   if (isIOS() && appIdentifier === env.safariBundleId) {
     await switchToWebviewContext();
+  }
+  if (appIdentifier === bitkitAppId()) {
+    await switchToNativeContext();
   }
 }
 
