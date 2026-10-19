@@ -17,7 +17,9 @@ check('BITKIT_APP_PACKAGE', env.bitkitAppPackage);
 check('STAGING_BASIC_AUTH_USERNAME', env.stagingBasicAuthUsername);
 check('STAGING_BASIC_AUTH_PASSWORD', env.stagingBasicAuthPassword);
 check('STAGING_SMS_BYPASS_NUMBER', env.stagingSmsBypassNumber);
+check('STAGING_SMS_BYPASS_CODE', env.stagingSmsBypassCode);
 check('RING_EXISTING_PROFILE_SEED_PHRASE', env.ringExistingProfileSeedPhrase);
+check('IOS_UDID', env.iosUdid);
 check('IOS_RING_APP_PATH', env.iosRingAppPath);
 
 const ringAppPath = path.resolve(process.cwd(), env.iosRingAppPath);

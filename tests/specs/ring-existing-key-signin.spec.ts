@@ -16,6 +16,7 @@ describe('Existing key sign-in via Pubky Ring', () => {
     }
 
     await switchToPubkyRing();
+    await pubkyRingPage.completeFirstRunUntilHome();
     await pubkyRingPage.ensureExistingProfileSeedImported(env.ringExistingProfileSeedPhrase);
 
     await switchToMobileBrowser();

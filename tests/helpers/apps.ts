@@ -272,6 +272,67 @@ export async function confirmIosOpenInAppPrompt(): Promise<void> {
   }
 }
 
+export async function captureAuthDeeplink(): Promise<string | null> {
+  await switchToWebviewContext();
+  const captured = await browser.execute(() => {
+    const authUrl = /pubkyauth:\/\/|pubkyring:\/\//i;
+    const consider = (value: unknown): string | null => {
+      if (typeof value === 'string' && authUrl.test(value)) return value;
+      return null;
+    };
+
+    type Fibre = {
+      memoizedState?: { memoizedState?: unknown; next?: Fibre['memoizedState'] } | null;
+      memoizedProps?: { url?: unknown } | null;
+      child?: Fibre | null;
+      sibling?: Fibre | null;
+      return?: Fibre | null;
+    };
+
+    const stack: Fibre[] = [];
+    const seen = new Set<Fibre>();
+    const pushElement = (element: Element) => {
+      const record = element as unknown as Record<string, Fibre>;
+      const fibreKey = Object.keys(record).find(
+        (key) => key.startsWith('__reactFiber') || key.startsWith('__reactInternalInstance'),
+      );
+      if (fibreKey && record[fibreKey]) stack.push(record[fibreKey]);
+    };
+
+    const button = document.querySelector('[data-testid="button"]');
+    if (button) pushElement(button);
+    document.querySelectorAll('button, a').forEach((element) => pushElement(element));
+
+    let steps = 0;
+    while (stack.length > 0 && steps < 8000) {
+      const fibre = stack.pop();
+      steps += 1;
+      if (!fibre || seen.has(fibre)) continue;
+      seen.add(fibre);
+
+      const propUrl = consider(fibre.memoizedProps?.url);
+      if (propUrl) return propUrl;
+
+      let hook = fibre.memoizedState;
+      let hookSteps = 0;
+      while (hook && hookSteps < 40) {
+        hookSteps += 1;
+        const found = consider(hook.memoizedState);
+        if (found) return found;
+        hook = hook.next ?? null;
+      }
+
+      if (fibre.return) stack.push(fibre.return);
+      if (fibre.child) stack.push(fibre.child);
+      if (fibre.sibling) stack.push(fibre.sibling);
+    }
+
+    return null;
+  });
+
+  return typeof captured === 'string' && /^(pubkyauth|pubkyring):/i.test(captured) ? captured : null;
+}
+
 export async function openRingViaDeeplink(deeplink: string): Promise<void> {
   if (!deeplink) {
     throw new Error('Missing Pubky Ring deeplink');
@@ -367,6 +428,13 @@ export async function switchToPubkyRing(): Promise<void> {
 export async function switchToMobileBrowser(): Promise<void> {
   if (isIOS()) {
     await browser.execute('mobile: activateApp', { bundleId: env.safariBundleId });
+    await browser.waitUntil(
+      async () => {
+        const contexts = await browser.getContexts();
+        return contexts.some((context) => contextName(context) !== 'NATIVE_APP');
+      },
+      { timeout: 20000, interval: 500, timeoutMsg: 'Timed out waiting for the Safari webview' },
+    );
     await switchToWebviewContext();
     return;
   }

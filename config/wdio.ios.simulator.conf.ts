@@ -14,10 +14,15 @@ export const config = {
       browserName: 'Safari',
       'appium:automationName': 'XCUITest',
       'appium:deviceName': env.iosDeviceName,
-      'appium:platformVersion': env.iosPlatformVersion,
+      ...(env.iosPlatformVersion ? { 'appium:platformVersion': env.iosPlatformVersion } : {}),
+      ...(env.iosUdid ? { 'appium:udid': env.iosUdid } : {}),
       'appium:noReset': false,
       'appium:fullReset': false,
       'appium:newCommandTimeout': 300,
+      'appium:wdaLaunchTimeout': 300_000,
+      'appium:wdaStartupRetries': 2,
+      'appium:wdaStartupRetryInterval': 20_000,
+      'appium:simulatorStartupTimeout': 300_000,
       ...(hasRingAppArtifact
         ? {
             // Prebuilt Ring simulator app manually placed in repo root.

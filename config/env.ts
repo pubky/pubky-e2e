@@ -16,8 +16,9 @@ function optionalEnv(name: string, fallback = ''): string {
 
 export const env = {
   pubkyAppBaseUrl: requireEnv('PUBKY_APP_BASE_URL'),
-  iosDeviceName: optionalEnv('IOS_DEVICE_NAME', 'iPhone 15'),
-  iosPlatformVersion: optionalEnv('IOS_PLATFORM_VERSION', '18.0'),
+  iosDeviceName: optionalEnv('IOS_DEVICE_NAME', 'iPhone 17'),
+  iosPlatformVersion: optionalEnv('IOS_PLATFORM_VERSION'),
+  iosUdid: optionalEnv('IOS_UDID'),
   iosRingAppPath: optionalEnv('IOS_RING_APP_PATH', './pubkyring.app'),
   safariBundleId: optionalEnv('SAFARI_BUNDLE_ID', 'com.apple.mobilesafari'),
   ringAppBundleId: optionalEnv('RING_APP_BUNDLE_ID', 'app.pubkyring'),

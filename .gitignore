@@ -4,3 +4,6 @@ artifacts
 dist
 *.log
 *.app
+.appium-log-filters.json
+.ring-app-cache
+pubky-ring

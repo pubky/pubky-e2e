@@ -107,24 +107,21 @@ The target environment is determined by `PUBKY_APP_BASE_URL`.
 
 Copy `.env.example` to `.env` and set required values.
 
-### Manual Ring artefact step (current approach)
+### Pubky Ring simulator app
 
-For now, the Ring simulator app is a manual prerequisite.
+GitHub Actions checks out `pubky/pubky-ring` (default ref `main`) and builds the iOS simulator app with Xcode 26, matching Ring's own `ios-e2e` workflow. The built `pubkyring.app` is cached by commit and installed on the booted simulator.
 
-1. Obtain a prebuilt Pubky Ring iOS simulator `.app` artefact from `pubky-ring` CI (`.github/workflows/ios-build.yml`).
-2. Place it in the root of this repository.
-3. Ensure `IOS_RING_APP_PATH` points to that path (default: `./pubky-ring.app`).
-
-This project does not auto-download the artefact yet.
+Locally, place a simulator `.app` at `IOS_RING_APP_PATH` (default `./pubkyring.app`) before running Ring specs.
 
 Important variables:
 
 - `PUBKY_APP_BASE_URL`: mandatory target URL.
 - `STAGING_BASIC_AUTH_USERNAME`: required when running against staging with basic auth enabled.
 - `STAGING_BASIC_AUTH_PASSWORD`: required when running against staging with basic auth enabled.
-- `STAGING_SMS_BYPASS_NUMBER`: required for SMS signup scenario.
+- `STAGING_SMS_BYPASS_NUMBER`: required for SMS signup scenarios.
+- `STAGING_SMS_BYPASS_CODE`: required for SMS signup scenarios (6 digits).
 - `RING_EXISTING_PROFILE_SEED_PHRASE`: required for existing-key Ring sign-in scenario.
-- `IOS_RING_APP_PATH`: local path to the manually placed Ring simulator `.app` artefact.
+- `IOS_RING_APP_PATH`: path to the Ring simulator `.app` (CI builds this; locally place it yourself).
 
 For iOS Safari staging runs, basic auth is handled through the native Safari auth prompt using the staging auth env values.
 
@@ -186,8 +183,9 @@ npm run check:prerequisites
 
 ## CI direction
 
-- Primary target is iOS simulator in GitHub Actions (macOS runner) against staging.
-- The workflow expects the Ring simulator `.app` to exist in this repo path and fails fast if missing.
+- Primary target is the iOS simulator in GitHub Actions (`macos-26`, Xcode 26, iPhone 17) against staging.
+- `.github/workflows/e2e-ios-simulator.yml` runs on pull requests and `workflow_dispatch`. Optional dispatch inputs: `spec`, `ring_ref`, and `skip_ring_build`. A pull request run checks browser-key signup when the SMS secrets exist, then runs one Ring auth spec.
+- Failure screenshots, page source, Appium logs, and simulator logs are uploaded as `e2e-ios-artefacts`.
 - Planned next execution profiles:
   - Local real iOS device connected to a developer machine.
   - BrowserStack real iOS devices.

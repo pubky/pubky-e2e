@@ -13,75 +13,86 @@ const RING_SUCCESS_SELECTORS = [
   '//XCUIElementTypeButton[@name="OK"]',
 ];
 
-const RING_FIRST_RUN_CONTINUE_SELECTORS = [
-  '~TermsContinueButton',
-  '~OnboardingContinueButton',
-  '//XCUIElementTypeButton[@name="Continue"]',
-];
+const RING_HOME_SELECTORS = ['~AddPubkyButton'];
 
-const RING_IMPORT_KEY_SELECTORS = [
-  '~ImportPubkyButton',
-  '~AddPubkyButton',
-  '~NewPubkyButton',
-  '~RecoveryPhraseButton',
-];
-
-const RING_IMPORT_INPUT_SELECTORS = [
-  '~RecoveryPhraseInput',
-  '//XCUIElementTypeTextField[1]',
-  '//XCUIElementTypeTextView[1]',
-];
-const RING_IMPORT_SUBMIT_SELECTORS = [
-  '~ImportPubkyButton',
-  '//XCUIElementTypeButton[@name="Import"]',
-  '//XCUIElementTypeButton[@name="Continue"]',
-];
+const RING_FIRST_RUN_SELECTORS = ['~TermsContinueButton', '~OnboardingContinueButton'];
 
 export class PubkyRingPage {
-  async ensureExistingProfileSeedImported(seedPhrase: string): Promise<void> {
-    await switchToNativeContext();
-    await clickFirstExisting(RING_IMPORT_KEY_SELECTORS, 25000);
-    await setValueFirstExisting(RING_IMPORT_INPUT_SELECTORS, seedPhrase, 25000);
-    await clickFirstExisting(RING_IMPORT_SUBMIT_SELECTORS, 25000);
+  private async advanceFirstRunIfPresent(): Promise<boolean> {
+    for (const selector of RING_FIRST_RUN_SELECTORS) {
+      const button = await $(selector);
+      if ((await button.isExisting()) && (await button.isDisplayed())) {
+        await button.click();
+        await browser.pause(400);
+        return true;
+      }
+    }
+    return false;
   }
 
-  async completeFirstRunIfNeeded(): Promise<void> {
+  async completeFirstRunUntilHome(): Promise<void> {
     await switchToNativeContext();
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const continueButton = await $(RING_FIRST_RUN_CONTINUE_SELECTORS[0]);
-      const onboardingContinue = await $(RING_FIRST_RUN_CONTINUE_SELECTORS[1]);
-      const genericContinue = await $(RING_FIRST_RUN_CONTINUE_SELECTORS[2]);
-      const authorizeButton = await $(RING_APPROVE_SELECTORS[0]);
+    await browser.waitUntil(
+      async () => {
+        const home = await $(RING_HOME_SELECTORS[0]);
+        if ((await home.isExisting()) && (await home.isDisplayed())) return true;
+        await this.advanceFirstRunIfPresent();
+        return false;
+      },
+      {
+        timeout: 60000,
+        interval: 500,
+        timeoutMsg: 'Pubky Ring did not reach the home screen',
+      },
+    );
+  }
 
-      if (await authorizeButton.isExisting()) {
-        return;
-      }
-
-      if (await continueButton.isExisting()) {
-        await continueButton.click();
-        continue;
-      }
-      if (await onboardingContinue.isExisting()) {
-        await onboardingContinue.click();
-        continue;
-      }
-      if (await genericContinue.isExisting()) {
-        await genericContinue.click();
-        continue;
-      }
-
-      await browser.pause(500);
+  async ensureExistingProfileSeedImported(seedPhrase: string): Promise<void> {
+    const words = seedPhrase.trim().split(/\s+/).filter(Boolean);
+    if (words.length !== 12) {
+      throw new Error(`RING_EXISTING_PROFILE_SEED_PHRASE must contain 12 words (received ${words.length})`);
     }
+
+    await this.completeFirstRunUntilHome();
+    await clickFirstExisting(['~AddPubkyButton'], 20000);
+    await clickFirstExisting(['~AddPubkyImport'], 20000);
+    await clickFirstExisting(['~RecoveryPhraseButton'], 20000);
+
+    for (let index = 0; index < words.length; index += 1) {
+      await setValueFirstExisting([`~MnemonicWordInput-${index + 1}`], words[index], 20000);
+    }
+
+    try {
+      await browser.execute('mobile: hideKeyboard');
+    } catch {
+      // The keyboard may already be dismissed.
+    }
+
+    await clickFirstExisting(['~MnemonicImportButton'], 30000);
+    await waitForExisting(['~ImportSuccessButton', '~import-success-title'], 30000);
+    await clickFirstExisting(['~ImportSuccessButton'], 20000);
   }
 
   async approveAuthorisationRequest(): Promise<void> {
     await switchToNativeContext();
-    await this.completeFirstRunIfNeeded();
-    await waitForExisting(RING_APPROVE_SELECTORS, 60000);
-    await clickFirstExisting(RING_APPROVE_SELECTORS, 60000);
+    await browser.waitUntil(
+      async () => {
+        const authorizeButton = await $(RING_APPROVE_SELECTORS[0]);
+        if ((await authorizeButton.isExisting()) && (await authorizeButton.isDisplayed())) return true;
+        await this.advanceFirstRunIfPresent();
+        return false;
+      },
+      {
+        timeout: 90000,
+        interval: 500,
+        timeoutMsg: 'Timed out waiting for the Pubky Ring authorise button',
+      },
+    );
+
+    await clickFirstExisting(RING_APPROVE_SELECTORS, 20000);
 
     try {
-      await waitForExisting(RING_SUCCESS_SELECTORS, 15000);
+      await waitForExisting(RING_SUCCESS_SELECTORS, 30000);
       await clickFirstExisting(RING_SUCCESS_SELECTORS, 15000);
     } catch {
       // Success confirmation is optional depending on Ring version/flow.

@@ -1,5 +1,12 @@
 import { env } from '../../config/env';
-import { maybeCleanupPubkySessionStateAndReload, openPubkyAppWithBasicAuth, switchToMobileBrowser, waitForAppInForeground, waitForRingAppOrConfirmOpenPrompt } from '../helpers/apps';
+import {
+  maybeCleanupPubkySessionStateAndReload,
+  openPubkyAppWithBasicAuth,
+  switchToMobileBrowser,
+  switchToPubkyRing,
+  waitForAppInForeground,
+  waitForRingAppOrConfirmOpenPrompt,
+} from '../helpers/apps';
 import { pubkyAppPage } from '../pageobjects/pubky-app.page';
 import { pubkyRingPage } from '../pageobjects/pubky-ring.page';
 
@@ -14,6 +21,13 @@ describe('SMS signup via Pubky Ring', () => {
     if (!env.stagingSmsBypassNumber) {
       throw new Error('STAGING_SMS_BYPASS_NUMBER is required for SMS signup scenario');
     }
+    if (!env.stagingSmsBypassCode) {
+      throw new Error('STAGING_SMS_BYPASS_CODE is required for SMS signup scenario');
+    }
+
+    await switchToPubkyRing();
+    await pubkyRingPage.completeFirstRunUntilHome();
+    await switchToMobileBrowser();
 
     await pubkyAppPage.openLandingPage();
     await pubkyAppPage.goToHumanOnboardingFromLanding();

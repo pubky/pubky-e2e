@@ -2,24 +2,43 @@ name: E2E iOS Simulator
 
 on:
   workflow_dispatch:
-  # schedule:
-  #   - cron: "0 3 * * *"
+    inputs:
+      spec:
+        description: 'Spec path to run (blank runs a browser-keys check, then one Ring auth spec)'
+        required: false
+        type: string
+        default: ''
+      ring_ref:
+        description: 'pubky-ring git ref to build'
+        required: false
+        type: string
+        default: main
+      skip_ring_build:
+        description: 'Skip building Pubky Ring (Safari-only specs)'
+        required: false
+        type: boolean
+        default: false
+  pull_request:
 
 jobs:
   e2e-ios-simulator:
-    runs-on: macos-14
-    timeout-minutes: 60
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-26
+    timeout-minutes: 150
     env:
       PUBKY_APP_BASE_URL: https://staging.pubky.app
-      IOS_DEVICE_NAME: iPhone 15
-      IOS_PLATFORM_VERSION: "18.0"
-      IOS_RING_APP_PATH: ./pubky-ring.app
+      IOS_DEVICE_NAME: iPhone 17
+      IOS_RING_APP_PATH: ./pubkyring.app
       SAFARI_BUNDLE_ID: com.apple.mobilesafari
       RING_APP_BUNDLE_ID: app.pubkyring
       STAGING_BASIC_AUTH_USERNAME: ${{ secrets.STAGING_BASIC_AUTH_USERNAME }}
       STAGING_BASIC_AUTH_PASSWORD: ${{ secrets.STAGING_BASIC_AUTH_PASSWORD }}
       STAGING_SMS_BYPASS_NUMBER: ${{ secrets.STAGING_SMS_BYPASS_NUMBER }}
+      STAGING_SMS_BYPASS_CODE: ${{ secrets.STAGING_SMS_BYPASS_CODE }}
       RING_EXISTING_PROFILE_SEED_PHRASE: ${{ secrets.RING_EXISTING_PROFILE_SEED_PHRASE }}
+      REQUESTED_SPEC: ${{ inputs.spec }}
+      SKIP_RING_INPUT: ${{ inputs.skip_ring_build }}
+      RING_REF: ${{ inputs.ring_ref || 'main' }}
 
     steps:
       - name: Checkout repository
@@ -28,33 +47,255 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
-          cache: "npm"
+          node-version: '22'
+          cache: npm
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify manually placed Ring artefact
+      - name: Choose specs from available secrets
+        id: plan
         run: |
-          if [ ! -d "$IOS_RING_APP_PATH" ] && [ ! -f "$IOS_RING_APP_PATH" ]; then
-            echo "Missing iOS Ring artefact at $IOS_RING_APP_PATH"
-            echo "Place the prebuilt pubky-ring simulator .app in this repo path before running CI."
+          set -euo pipefail
+          missing=()
+          if [ -z "${STAGING_BASIC_AUTH_USERNAME}" ]; then
+            missing+=("STAGING_BASIC_AUTH_USERNAME")
+          fi
+          if [ -z "${STAGING_BASIC_AUTH_PASSWORD}" ]; then
+            missing+=("STAGING_BASIC_AUTH_PASSWORD")
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "Missing required GitHub Actions secrets: ${missing[*]}"
+            echo "https://staging.pubky.app returns 401 without HTTP basic auth, so every spec needs both."
             exit 1
           fi
 
+          can_sms=true
+          sms_missing=()
+          if [ -z "${STAGING_SMS_BYPASS_NUMBER}" ]; then
+            sms_missing+=("STAGING_SMS_BYPASS_NUMBER")
+            can_sms=false
+          fi
+          if [ -z "${STAGING_SMS_BYPASS_CODE}" ]; then
+            sms_missing+=("STAGING_SMS_BYPASS_CODE")
+            can_sms=false
+          fi
+          if [ "${#sms_missing[@]}" -gt 0 ]; then
+            echo "SMS secrets not set: ${sms_missing[*]}"
+            echo "sms-signup-browser-keys and sms-signup-ring-auth cannot pass without them."
+          else
+            echo "SMS secrets are set."
+          fi
+
+          can_seed=true
+          if [ -z "${RING_EXISTING_PROFILE_SEED_PHRASE}" ]; then
+            can_seed=false
+            echo "RING_EXISTING_PROFILE_SEED_PHRASE is not set."
+            echo "ring-existing-key-signin cannot pass without it."
+          else
+            echo "RING_EXISTING_PROFILE_SEED_PHRASE is set."
+          fi
+
+          requested="${REQUESTED_SPEC}"
+          case "${requested}" in
+            ""|tests/specs/sms-signup-browser-keys.spec.ts|tests/specs/sms-signup-ring-auth.spec.ts|tests/specs/ring-existing-key-signin.spec.ts|tests/specs/lightning-signup-bitkit.spec.ts)
+              ;;
+            *)
+              echo "Unsupported spec path: ${requested}"
+              exit 1
+              ;;
+          esac
+
+          run_browser=false
+          ring_spec=""
+          skip_ring=false
+          if [ "${SKIP_RING_INPUT}" = "true" ]; then
+            skip_ring=true
+          fi
+
+          case "${requested}" in
+            tests/specs/sms-signup-browser-keys.spec.ts)
+              if [ "${can_sms}" != "true" ]; then
+                exit 1
+              fi
+              run_browser=true
+              skip_ring=true
+              ;;
+            tests/specs/sms-signup-ring-auth.spec.ts)
+              if [ "${can_sms}" != "true" ]; then
+                exit 1
+              fi
+              ring_spec="${requested}"
+              ;;
+            tests/specs/ring-existing-key-signin.spec.ts)
+              if [ "${can_seed}" != "true" ]; then
+                exit 1
+              fi
+              ring_spec="${requested}"
+              ;;
+            tests/specs/lightning-signup-bitkit.spec.ts)
+              ring_spec="${requested}"
+              skip_ring=true
+              ;;
+            "")
+              if [ "${can_sms}" = "true" ]; then
+                run_browser=true
+                ring_spec="tests/specs/sms-signup-ring-auth.spec.ts"
+              elif [ "${can_seed}" = "true" ]; then
+                ring_spec="tests/specs/ring-existing-key-signin.spec.ts"
+              else
+                echo "No Ring auth spec can run. Set the SMS bypass secrets or RING_EXISTING_PROFILE_SEED_PHRASE."
+                exit 1
+              fi
+              ;;
+          esac
+
+          echo "Browser-keys sanity check: ${run_browser}"
+          echo "Ring spec: ${ring_spec:-<none>}"
+          echo "Skip Ring build: ${skip_ring}"
+          {
+            echo "run_browser=${run_browser}"
+            echo "ring_spec=${ring_spec}"
+            echo "skip_ring=${skip_ring}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Set up Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26'
+
+      - name: Boot iOS simulator
+        run: |
+          set -euo pipefail
+          xcrun simctl list runtimes
+          xcrun simctl list devices available
+          SIM_INFO="$(
+            IOS_SIM="${IOS_DEVICE_NAME}" xcrun simctl list devices available --json | node -e '
+              const input = require("fs").readFileSync(0, "utf8");
+              const devices = JSON.parse(input).devices;
+              const wanted = process.env.IOS_SIM;
+              const runtimes = Object.keys(devices)
+                .filter((runtime) => runtime.includes("iOS"))
+                .sort()
+                .reverse();
+              for (const runtime of runtimes) {
+                const device = (devices[runtime] || []).find(
+                  (candidate) => candidate.name === wanted && candidate.isAvailable !== false,
+                );
+                if (!device) continue;
+                const version = runtime.match(/iOS[- ](\d+)[-.](\d+)/);
+                const platformVersion = version ? `${version[1]}.${version[2]}` : "";
+                process.stdout.write(`${device.udid}\t${platformVersion}\t${runtime}`);
+                process.exit(0);
+              }
+              process.exit(1);
+            '
+          )"
+          IFS="$(printf '\t')" read -r SIM_UDID PLATFORM_VERSION RUNTIME <<<"${SIM_INFO}"
+          if [ -z "${SIM_UDID}" ] || [ -z "${PLATFORM_VERSION}" ]; then
+            echo "Could not find an available ${IOS_DEVICE_NAME} simulator"
+            exit 1
+          fi
+          echo "Using ${IOS_DEVICE_NAME} iOS ${PLATFORM_VERSION} (${RUNTIME}) ${SIM_UDID}"
+          echo "IOS_UDID=${SIM_UDID}" >> "${GITHUB_ENV}"
+          echo "IOS_PLATFORM_VERSION=${PLATFORM_VERSION}" >> "${GITHUB_ENV}"
+          xcrun simctl boot "${SIM_UDID}" || true
+          xcrun simctl bootstatus "${SIM_UDID}" -b
+
       - name: Install Appium XCUITest driver
-        run: npx appium driver install xcuitest
+        run: npx appium driver install xcuitest@12.19.1
 
       - name: Run prerequisite checks
         run: npm run check:prerequisites
 
-      - name: Run iOS simulator E2E tests against staging
-        run: npm run e2e:ios:staging
+      - name: Run browser-keys sanity check
+        if: success() && steps.plan.outputs.run_browser == 'true'
+        env:
+          WDIO_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts/browser-keys
+        run: npx wdio run ./config/wdio.ios.simulator.conf.ts --spec tests/specs/sms-signup-browser-keys.spec.ts
+
+      - name: Checkout Pubky Ring
+        if: success() && steps.plan.outputs.skip_ring != 'true'
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "${RING_REF}" https://github.com/pubky/pubky-ring.git pubky-ring
+          echo "RING_SHA=$(git -C pubky-ring rev-parse HEAD)" >> "${GITHUB_ENV}"
+
+      - name: Restore built Ring simulator app
+        if: success() && steps.plan.outputs.skip_ring != 'true'
+        id: ring-app-cache
+        uses: actions/cache@v4
+        with:
+          path: .ring-app-cache
+          key: pubkyring-ios-sim-${{ env.RING_SHA }}-xcode26
+
+      - name: Cache Pubky Ring CocoaPods
+        if: success() && steps.plan.outputs.skip_ring != 'true' && steps.ring-app-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: pubky-ring/ios/Pods
+          key: ${{ runner.os }}-pubkyring-pods-${{ hashFiles('pubky-ring/ios/Podfile.lock', 'pubky-ring/package.json', 'pubky-ring/yarn.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pubkyring-pods-
+
+      - name: Build Pubky Ring for the iOS simulator
+        if: success() && steps.plan.outputs.skip_ring != 'true' && steps.ring-app-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          if ! command -v yarn >/dev/null 2>&1; then
+            npm install --global yarn@1.22.22
+          fi
+          cd pubky-ring
+          yarn install --frozen-lockfile
+          echo "export NODE_BINARY=$(command -v node)" > ios/.xcode.env.local
+          cd ios
+          pod install
+          xcodebuild \
+            -workspace pubkyring.xcworkspace \
+            -scheme pubkyring \
+            -configuration Release \
+            -destination "id=${IOS_UDID}" \
+            -derivedDataPath "${GITHUB_WORKSPACE}/pubky-ring/ios/build" \
+            ONLY_ACTIVE_ARCH=YES \
+            build
+          mkdir -p "${GITHUB_WORKSPACE}/.ring-app-cache"
+          rm -rf "${GITHUB_WORKSPACE}/.ring-app-cache/pubkyring.app"
+          cp -R \
+            "${GITHUB_WORKSPACE}/pubky-ring/ios/build/Build/Products/Release-iphonesimulator/pubkyring.app" \
+            "${GITHUB_WORKSPACE}/.ring-app-cache/pubkyring.app"
+
+      - name: Install Pubky Ring on the simulator
+        if: success() && steps.plan.outputs.skip_ring != 'true'
+        run: |
+          set -euo pipefail
+          if [ ! -d ".ring-app-cache/pubkyring.app" ]; then
+            echo "Built Pubky Ring app was not found at .ring-app-cache/pubkyring.app"
+            exit 1
+          fi
+          rm -rf ./pubkyring.app
+          cp -R .ring-app-cache/pubkyring.app ./pubkyring.app
+          xcrun simctl install "${IOS_UDID}" ./pubkyring.app
+          defaults read "${PWD}/pubkyring.app/Info" CFBundleIdentifier
+          defaults read "${PWD}/pubkyring.app/Info" CFBundleShortVersionString
+
+      - name: Run Ring auth spec
+        if: success() && steps.plan.outputs.skip_ring != 'true' && steps.plan.outputs.ring_spec != ''
+        env:
+          WDIO_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts/ring-auth
+          RING_SPEC: ${{ steps.plan.outputs.ring_spec }}
+        run: npx wdio run ./config/wdio.ios.simulator.conf.ts --spec "${RING_SPEC}"
+
+      - name: Collect simulator logs
+        if: failure()
+        run: |
+          mkdir -p artifacts
+          xcrun simctl spawn booted log show --last 20m > artifacts/ios-simulator.log || true
 
       - name: Upload test artefacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-ios-artefacts
+          if-no-files-found: ignore
           path: |
             artifacts/**
