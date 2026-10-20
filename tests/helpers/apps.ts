@@ -401,6 +401,13 @@ export async function switchToPubkyRing(): Promise<void> {
 export async function switchToMobileBrowser(): Promise<void> {
   if (isIOS()) {
     await browser.execute('mobile: activateApp', { bundleId: env.safariBundleId });
+    await browser.waitUntil(
+      async () => {
+        const contexts = await browser.getContexts();
+        return contexts.some((context) => contextName(context) !== 'NATIVE_APP');
+      },
+      { timeout: 20000, interval: 500, timeoutMsg: 'Timed out waiting for the Safari webview' },
+    );
     await switchToWebviewContext();
     return;
   }

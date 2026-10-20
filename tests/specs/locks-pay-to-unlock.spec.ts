@@ -14,8 +14,8 @@ function pubkyKey(value: string): string {
 }
 
 (skipReason ? describe.skip : describe)('Locks: buyer pays bitcoin to unlock a post', () => {
-  it('publishes locked content and unlocks it from a funded Bitkit wallet on regtest', async function () {
-    this.timeout(env.locksFundingTimeoutMs + 15 * 60 * 1000);
+  it('publishes locked content and unlocks it from a pre-funded Bitkit wallet on regtest', async function () {
+    this.timeout(20 * 60 * 1000);
 
     await switchToMobileBrowser();
     await openPubkyAppWithBasicAuth();
@@ -40,7 +40,7 @@ function pubkyKey(value: string): string {
     const secret = `Locked secret from locks-pay-to-unlock @ ${stamp}`;
     const teaser = `Locked teaser from locks-pay-to-unlock @ ${stamp}`;
 
-    await bitkitPage.restoreWallet(env.locksCreatorSeedPhrase);
+    await bitkitPage.restoreWallet(env.locksCreatorWalletSeedPhrase);
     await bitkitPage.ensurePubkyProfile('Locks creator');
     await switchToMobileBrowser();
     await pubkyAppPage.signInWithBitkit({ name: 'Locks creator', bio: "Running 'locks-pay-to-unlock' creator" });
@@ -55,9 +55,9 @@ function pubkyKey(value: string): string {
     const postUrl = await browser.getUrl();
 
     await maybeCleanupPubkySessionStateAndReload();
-    await bitkitPage.restoreWallet(env.bitkitRestoreMnemonic);
+    await bitkitPage.restoreWallet(env.locksBuyerWalletSeedPhrase);
     await bitkitPage.ensurePubkyProfile('Locks buyer');
-    await bitkitPage.waitUntilFunded(env.locksMinBalanceSats, env.locksFundingTimeoutMs);
+    await bitkitPage.assertOnchainBalanceAtLeast(env.locksMinBalanceSats);
 
     await switchToMobileBrowser();
     await pubkyAppPage.signInWithBitkit({ name: 'Locks buyer', bio: "Running 'locks-pay-to-unlock' buyer" });

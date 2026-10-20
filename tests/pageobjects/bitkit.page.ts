@@ -62,38 +62,29 @@ export class BitkitPage {
   }
 
   /**
-   * Prints the on-chain regtest receive address and polls until the savings balance can pay the lock.
-   * Sending those coins is the only manual step.
+   * Reads the on-chain balance after Bitkit has had a short window to scan the company regtest.
+   * A shortfall fails immediately and includes the receive address for a top-up.
    */
-  async waitUntilFunded(minimumSats: number, timeoutMs: number): Promise<void> {
+  async assertOnchainBalanceAtLeast(minimumSats: number): Promise<void> {
     const address = await this.readRegtestReceiveAddress();
     writeFundingAddress(address);
-    const banner = [
-      '',
-      '========== REGTEST FUNDING ==========',
-      `Send at least ${minimumSats} sats on regtest to:`,
-      address,
-      `Electrum: ${env.regtestElectrumUrl}`,
-      `Bitkit backend: ${env.bitkitE2eBackend}`,
-      `Also written to artifacts/locks-buyer-receive-address.txt`,
-      'The test waits for the on-chain balance, then continues.',
-      '=====================================',
-      '',
-    ].join('\n');
-    console.log(banner);
-
     await this.returnToWalletHome();
-    await browser.waitUntil(
-      async () => {
-        const balance = await this.readOnchainBalanceSats();
-        console.log(`Bitkit on-chain balance: ${balance ?? 'unreadable'} sats (need ${minimumSats})`);
-        return balance !== null && balance >= minimumSats;
-      },
-      {
-        timeout: timeoutMs,
-        interval: 5_000,
-        timeoutMsg: `Timed out waiting for ${minimumSats} regtest sats at ${address}. Electrum ${env.regtestElectrumUrl}.`,
-      },
+
+    const syncWindowMs = 90_000;
+    let balance: number | null = null;
+    const deadline = Date.now() + syncWindowMs;
+    while (Date.now() < deadline) {
+      balance = await this.readOnchainBalanceSats();
+      console.log(`On-chain balance: ${balance ?? 'unreadable'} sats at ${address} (need ${minimumSats}).`);
+      if (balance !== null && balance >= minimumSats) return;
+      await browser.pause(5_000);
+    }
+
+    const shown = balance === null ? 'unreadable' : String(balance);
+    throw new Error(
+      `Buyer wallet has ${shown} sats on the company regtest; need at least ${minimumSats} before paying the lock. ` +
+        `Top up ${address}. Bitkit Debug electrum is assumed to be ${env.regtestElectrumUrl}. ` +
+        'The address is also in artifacts/locks-buyer-receive-address.txt.',
     );
   }
 

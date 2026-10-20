@@ -12,7 +12,6 @@ export function locksSkipReason(): string | null {
   if (env.bitcoinNetwork !== 'regtest') {
     reasons.push(`BITCOIN_NETWORK must be regtest (got "${env.bitcoinNetwork || 'unset'}")`);
   }
-  if (!env.regtestElectrumUrl) reasons.push('REGTEST_ELECTRUM_URL is unset');
   if (!env.paykitServerUrl) reasons.push('PAYKIT_SERVER_URL is unset');
   if (env.bitkitE2eBackend !== 'local' && env.bitkitE2eBackend !== 'network') {
     reasons.push('BITKIT_E2E_BACKEND must be local or network');
@@ -27,13 +26,13 @@ export function locksSkipReason(): string | null {
       reasons.push('REGTEST_ELECTRUM_URL is not a valid URL');
     }
   }
-  if (!env.locksCreatorSeedPhrase) reasons.push('LOCKS_CREATOR_SEED_PHRASE is unset');
-  if (!env.bitkitRestoreMnemonic) reasons.push('BITKIT_RESTORE_MNEMONIC is unset');
-  if (env.locksCreatorSeedPhrase && mnemonicWordCount(env.locksCreatorSeedPhrase) !== 12) {
-    reasons.push('LOCKS_CREATOR_SEED_PHRASE must be a 12-word BIP39 phrase (Bitkit restore has 12 fields)');
+  if (!env.locksCreatorWalletSeedPhrase) reasons.push('LOCKS_CREATOR_WALLET_SEED_PHRASE is unset');
+  if (!env.locksBuyerWalletSeedPhrase) reasons.push('LOCKS_BUYER_WALLET_SEED_PHRASE is unset');
+  if (env.locksCreatorWalletSeedPhrase && mnemonicWordCount(env.locksCreatorWalletSeedPhrase) !== 12) {
+    reasons.push('LOCKS_CREATOR_WALLET_SEED_PHRASE must be a 12-word BIP39 phrase (Bitkit restore has 12 fields)');
   }
-  if (env.bitkitRestoreMnemonic && mnemonicWordCount(env.bitkitRestoreMnemonic) !== 12) {
-    reasons.push('BITKIT_RESTORE_MNEMONIC must be a 12-word BIP39 phrase (Bitkit restore has 12 fields)');
+  if (env.locksBuyerWalletSeedPhrase && mnemonicWordCount(env.locksBuyerWalletSeedPhrase) !== 12) {
+    reasons.push('LOCKS_BUYER_WALLET_SEED_PHRASE must be a 12-word BIP39 phrase (Bitkit restore has 12 fields)');
   }
   if (env.locksMinBalanceSats < env.locksPriceSats) {
     reasons.push('LOCKS_MIN_BALANCE_SATS must be at least LOCKS_PRICE_SATS');

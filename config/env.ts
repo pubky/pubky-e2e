@@ -29,8 +29,9 @@ const locksPriceSats = optionalInt('LOCKS_PRICE_SATS', 1_000);
 export const env = {
   pubkyAppBaseUrl: requireEnv('PUBKY_APP_BASE_URL'),
   e2ePlatform: optionalEnv('E2E_PLATFORM', 'ios'),
-  iosDeviceName: optionalEnv('IOS_DEVICE_NAME', 'iPhone 15'),
-  iosPlatformVersion: optionalEnv('IOS_PLATFORM_VERSION', '18.0'),
+  iosDeviceName: optionalEnv('IOS_DEVICE_NAME', 'iPhone 17'),
+  iosPlatformVersion: optionalEnv('IOS_PLATFORM_VERSION'),
+  iosUdid: optionalEnv('IOS_UDID'),
   iosRingAppPath: optionalEnv('IOS_RING_APP_PATH', './pubkyring.app'),
   safariBundleId: optionalEnv('SAFARI_BUNDLE_ID', 'com.apple.mobilesafari'),
   ringAppBundleId: optionalEnv('RING_APP_BUNDLE_ID', 'app.pubkyring'),
@@ -49,17 +50,18 @@ export const env = {
   stagingSmsBypassNumber: optionalEnv('STAGING_SMS_BYPASS_NUMBER'),
   stagingSmsBypassCode: optionalEnv('STAGING_SMS_BYPASS_CODE'),
   ringExistingProfileSeedPhrase: optionalEnv('RING_EXISTING_PROFILE_SEED_PHRASE'),
-  // Locks. Empty values skip the scenario; they must not fail the other specs at import time.
+  // Locks. Empty wallet seeds skip the scenario; they must not fail the other specs at import time.
   bitcoinNetwork: optionalEnv('BITCOIN_NETWORK', 'regtest'),
-  // `local` launches a Debug/E2E Bitkit against tcp://REGTEST_ELECTRUM_URL host:60001.
-  // `network` leaves Bitkit on the regtest endpoints baked into the Debug build.
+  // `network` keeps Bitkit Debug on its compiled regtest (assumed to be staging's company regtest).
+  // `local` relaunches Bitkit against tcp://REGTEST_ELECTRUM_URL host:60001.
   bitkitE2eBackend: optionalEnv('BITKIT_E2E_BACKEND', 'network'),
-  regtestElectrumUrl: optionalEnv('REGTEST_ELECTRUM_URL'),
-  paykitServerUrl: optionalEnv('PAYKIT_SERVER_URL'),
+  regtestElectrumUrl: optionalEnv('REGTEST_ELECTRUM_URL', 'ssl://electrs.bitkit.stag0.blocktank.to:9999'),
+  paykitServerUrl: optionalEnv('PAYKIT_SERVER_URL', 'https://paykit.staging.pubky.app'),
   lockServerPubky: optionalEnv('LOCK_SERVER_PUBKY'),
-  locksCreatorSeedPhrase: optionalEnv('LOCKS_CREATOR_SEED_PHRASE'),
+  locksCreatorWalletSeedPhrase: optionalEnv('LOCKS_CREATOR_WALLET_SEED_PHRASE'),
+  locksBuyerWalletSeedPhrase: optionalEnv('LOCKS_BUYER_WALLET_SEED_PHRASE'),
+  // Deferred lightning-signup placeholder. Not used by the Locks spec.
   bitkitRestoreMnemonic: optionalEnv('BITKIT_RESTORE_MNEMONIC'),
   locksPriceSats,
   locksMinBalanceSats: optionalInt('LOCKS_MIN_BALANCE_SATS', locksPriceSats + 2_000),
-  locksFundingTimeoutMs: optionalInt('LOCKS_FUNDING_TIMEOUT_MS', 600_000),
 };
