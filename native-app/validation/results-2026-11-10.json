@@ -1,0 +1,705 @@
+{
+  "format": "pubky-native-pilot-validation-1",
+  "date": "2026-11-10",
+  "app": {
+    "repository": "pubky/pubky-mobile-app-ios",
+    "revision": "0c202dd46a65f4c2a5fbe96ac82010d8548f001b",
+    "dirty": false,
+    "configuration": "Debug",
+    "architecture": "arm64",
+    "fixtureServices": true,
+    "swiftSolverWorkaround": true
+  },
+  "suite": {
+    "repository": "pubky/pubky-e2e",
+    "baseRevision": "4a3e4baa077984043f5e0e0c0757dd74e0934565",
+    "testedWithUncommittedPilot": true,
+    "currentSourceSha256": {
+      "e2e.config.ts": "15aa8d02c07da6bbda5b762e1e1448c5bbaf615b84ead8006a3a457f2528afae",
+      "settings.ts": "e1ebcedd2738b8fbf0e0e20aa51055e9b6e5d2e5cd28016ddec071ed091bc7a7",
+      "fixtures/platform.ts": "b16ad8b5055426b89906bae5b239234e71b1e643f13eced825ff5613bc0b53e5",
+      "fixtures/test.ts": "43c879d117e910252fe05c731eb09a029cece132dde1637223c46647ce0b26e4",
+      "tests/compose.e2e.ts": "9bcbc009483119292b6e8f7c3d109567b3f53396f42e763c0e1fd810a3747e9a",
+      "tests/onboarding.e2e.ts": "59fb19e7293b4d1ffc769d3d097330835f7ffa16d5d5234c668ac1654f2f9c0f",
+      "tests/profile.e2e.ts": "8a15b3038034eb51dd5d600f3e9fcb3fa5f45fa1adc4ba39208ed8dfe5242a86",
+      "scripts/run.ts": "6bde26e9e92532e35274f1e1fb53361956ec7509c741d8bf7d7414054ea03f77",
+      "package-lock.json": "64a4c35f940c0d01d59bc542c9dc2d416ada661a37b1164c13a995fe24abc3e4"
+    }
+  },
+  "environment": {
+    "xcode": "26.0.1 (17A400)",
+    "ios": "26.0",
+    "device": "iPhone 17 simulator",
+    "node": "24.9.0",
+    "e2e": "0.23.0",
+    "mobileEngine": "0.12.6",
+    "resolvedCodexModel": "gpt-6.1-sol"
+  },
+  "limitations": [
+    "Local simulator Debug fixtures only; no live Ring authentication or backend writes.",
+    "The initial full live AI run was 2/3; guided profile and changed onboarding were separate invocations.",
+    "ACP model-call counts represent prompt turns, not every underlying inference request. Token counts do not measure subscription credit impact.",
+    "Raw reports, media and replay recordings remain local and ignored; hashes identify them but do not publish those artifacts.",
+    "Android and CI are not validated."
+  ],
+  "runs": [
+    {
+      "label": "intentional-assertion-failure",
+      "mode": "locators",
+      "note": "Temporary impossible post assertion; restored afterwards.",
+      "localRunDirectory": ".local/runs/2026-11-10T09-34-21.665Z",
+      "sourceReportSha256": "7ac8dd6ef3551851f0d336a3d2219c87df20025301a9c332b35e24c16cd2c702",
+      "runId": "01a1c4ce-fcd3-7a1f-ac52-de8ccb651367",
+      "status": "failed",
+      "exitCode": 1,
+      "startedAt": "2026-11-10T09:34:22.589Z",
+      "finishedAt": "2026-11-10T09:34:36.163Z",
+      "durationMs": 13574,
+      "summary": {
+        "discovered": 3,
+        "selected": 1,
+        "executed": 1,
+        "passed": 0,
+        "failed": 1,
+        "interrupted": 0,
+        "flaky": 0,
+        "skipped": 0
+      },
+      "runErrorCount": 0,
+      "reportedModelTokens": 0,
+      "reportedPromptCachedTokens": 0,
+      "modelCalls": 0,
+      "replayedAgentSteps": 0,
+      "results": [
+        {
+          "file": "tests/compose.e2e.ts",
+          "repeat": 0,
+          "status": "failed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "failed",
+              "durationMs": 13376,
+              "agentSteps": [],
+              "errorCode": "ASSERTION_FAILED"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "locator-baseline",
+      "mode": "locators",
+      "note": "Original comparison: each journey repeated three times.",
+      "localRunDirectory": ".local/runs/2026-11-10T09-34-47.540Z",
+      "sourceReportSha256": "89df82a3cfcee2a00579076854ffd45d3e02df7c8b1849a69457ee2328e4deb0",
+      "runId": "01a1c4cf-61c1-7cc6-88f2-aab81b18e0e9",
+      "status": "passed",
+      "exitCode": 0,
+      "startedAt": "2026-11-10T09:34:48.446Z",
+      "finishedAt": "2026-11-10T09:37:59.624Z",
+      "durationMs": 191178,
+      "summary": {
+        "discovered": 9,
+        "selected": 9,
+        "executed": 9,
+        "passed": 9,
+        "failed": 0,
+        "interrupted": 0,
+        "flaky": 0,
+        "skipped": 0
+      },
+      "runErrorCount": 0,
+      "reportedModelTokens": 0,
+      "reportedPromptCachedTokens": 0,
+      "modelCalls": 0,
+      "replayedAgentSteps": 0,
+      "results": [
+        {
+          "file": "tests/compose.e2e.ts",
+          "repeat": 0,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 12860,
+              "agentSteps": []
+            }
+          ]
+        },
+        {
+          "file": "tests/compose.e2e.ts",
+          "repeat": 1,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 13549,
+              "agentSteps": []
+            }
+          ]
+        },
+        {
+          "file": "tests/compose.e2e.ts",
+          "repeat": 2,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 13700,
+              "agentSteps": []
+            }
+          ]
+        },
+        {
+          "file": "tests/onboarding.e2e.ts",
+          "repeat": 0,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 21198,
+              "agentSteps": []
+            }
+          ]
+        },
+        {
+          "file": "tests/onboarding.e2e.ts",
+          "repeat": 1,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 22214,
+              "agentSteps": []
+            }
+          ]
+        },
+        {
+          "file": "tests/onboarding.e2e.ts",
+          "repeat": 2,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 21388,
+              "agentSteps": []
+            }
+          ]
+        },
+        {
+          "file": "tests/profile.e2e.ts",
+          "repeat": 0,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 28108,
+              "agentSteps": []
+            }
+          ]
+        },
+        {
+          "file": "tests/profile.e2e.ts",
+          "repeat": 1,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 26907,
+              "agentSteps": []
+            }
+          ]
+        },
+        {
+          "file": "tests/profile.e2e.ts",
+          "repeat": 2,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 31029,
+              "agentSteps": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "initial-live-ai",
+      "mode": "codex",
+      "note": "Empty cache; profile failed before iOS form guidance was added.",
+      "localRunDirectory": ".local/runs/2026-11-10T09-55-00.802Z",
+      "sourceReportSha256": "a89f692970dac21d80e23e80b00b32f825b79ec2c11f2ebf6bbdc97aff0b4be4",
+      "runId": "01a1c4e1-e5d8-706f-97ab-60ecfa1eb162",
+      "status": "blocked",
+      "exitCode": 3,
+      "startedAt": "2026-11-10T09:55:15.059Z",
+      "finishedAt": "2026-11-10T09:59:54.787Z",
+      "durationMs": 279728,
+      "summary": {
+        "discovered": 3,
+        "selected": 3,
+        "executed": 3,
+        "passed": 2,
+        "failed": 1,
+        "interrupted": 0,
+        "flaky": 0,
+        "skipped": 0
+      },
+      "runErrorCount": 0,
+      "reportedModelTokens": 890414,
+      "reportedPromptCachedTokens": 792320,
+      "modelCalls": 6,
+      "replayedAgentSteps": 0,
+      "results": [
+        {
+          "file": "tests/compose.e2e.ts",
+          "repeat": 0,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 55443,
+              "agentSteps": [
+                {
+                  "status": "passed",
+                  "modelCalls": 1,
+                  "cacheMode": "missed",
+                  "replayedActions": 0
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 1,
+                  "cacheMode": "missed",
+                  "replayedActions": 0
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "file": "tests/onboarding.e2e.ts",
+          "repeat": 0,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 87729,
+              "agentSteps": [
+                {
+                  "status": "passed",
+                  "modelCalls": 1,
+                  "cacheMode": "missed",
+                  "replayedActions": 0
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 1,
+                  "cacheMode": "missed",
+                  "replayedActions": 0
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 1,
+                  "cacheMode": "missed",
+                  "replayedActions": 0
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "file": "tests/profile.e2e.ts",
+          "repeat": 0,
+          "status": "failed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "failed",
+              "durationMs": 136161,
+              "agentSteps": [
+                {
+                  "status": "blocked",
+                  "modelCalls": 1,
+                  "cacheMode": "missed",
+                  "replayedActions": 0
+                }
+              ],
+              "errorCode": "APP_UNREACHABLE"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "guided-profile-live",
+      "mode": "codex",
+      "note": "Profile rerun after adding observed iOS form behavior to agent context.",
+      "localRunDirectory": ".local/runs/2026-11-10T10-00-24.479Z",
+      "sourceReportSha256": "9882786942273e7afb4658925a8d95b862c23bcda394694861d944334c3eb812",
+      "runId": "01a1c4e6-d5a6-7aa3-bdb4-82bd9f965ddf",
+      "status": "passed",
+      "exitCode": 0,
+      "startedAt": "2026-11-10T10:00:25.561Z",
+      "finishedAt": "2026-11-10T10:01:47.332Z",
+      "durationMs": 81771,
+      "summary": {
+        "discovered": 3,
+        "selected": 1,
+        "executed": 1,
+        "passed": 1,
+        "failed": 0,
+        "interrupted": 0,
+        "flaky": 0,
+        "skipped": 0
+      },
+      "runErrorCount": 0,
+      "reportedModelTokens": 334350,
+      "reportedPromptCachedTokens": 297728,
+      "modelCalls": 2,
+      "replayedAgentSteps": 0,
+      "results": [
+        {
+          "file": "tests/profile.e2e.ts",
+          "repeat": 0,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 81558,
+              "agentSteps": [
+                {
+                  "status": "passed",
+                  "modelCalls": 1,
+                  "cacheMode": "missed",
+                  "replayedActions": 0
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 1,
+                  "cacheMode": "missed",
+                  "replayedActions": 0
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "initial-strict-replay",
+      "mode": "codex",
+      "note": "Earlier seven-goal version, before the explicit Following assertion.",
+      "localRunDirectory": ".local/runs/2026-11-10T10-02-07.676Z",
+      "sourceReportSha256": "2b42597406d7c8a6d3f4ad1d3b1a6389720cb89f7c0d7e90edfe0aa86f4da181",
+      "runId": "01a1c4e8-692a-7595-8595-8927167b46dc",
+      "status": "passed",
+      "exitCode": 0,
+      "startedAt": "2026-11-10T10:02:08.758Z",
+      "finishedAt": "2026-11-10T10:03:08.670Z",
+      "durationMs": 59912,
+      "summary": {
+        "discovered": 3,
+        "selected": 3,
+        "executed": 3,
+        "passed": 3,
+        "failed": 0,
+        "interrupted": 0,
+        "flaky": 0,
+        "skipped": 0
+      },
+      "runErrorCount": 0,
+      "reportedModelTokens": 0,
+      "reportedPromptCachedTokens": 0,
+      "modelCalls": 0,
+      "replayedAgentSteps": 7,
+      "results": [
+        {
+          "file": "tests/compose.e2e.ts",
+          "repeat": 0,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 13382,
+              "agentSteps": [
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 3
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "file": "tests/onboarding.e2e.ts",
+          "repeat": 0,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 21259,
+              "agentSteps": [
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 5
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 4
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "file": "tests/profile.e2e.ts",
+          "repeat": 0,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 25040,
+              "agentSteps": [
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 9
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "strengthened-onboarding",
+      "mode": "codex",
+      "note": "Current onboarding: two existing replay hits and two changed goals executed live.",
+      "localRunDirectory": ".local/runs/2026-11-10T10-24-26.800Z",
+      "sourceReportSha256": "3dca5fd74327a46ce432e9963a993efd5b32523ff6deb19d339380e31fefa778",
+      "runId": "01a1c4fc-d748-7769-af6b-0c3bd74b8e2c",
+      "status": "passed",
+      "exitCode": 0,
+      "startedAt": "2026-11-10T10:24:38.168Z",
+      "finishedAt": "2026-11-10T10:25:48.034Z",
+      "durationMs": 69866,
+      "summary": {
+        "discovered": 3,
+        "selected": 1,
+        "executed": 1,
+        "passed": 1,
+        "failed": 0,
+        "interrupted": 0,
+        "flaky": 0,
+        "skipped": 0
+      },
+      "runErrorCount": 0,
+      "reportedModelTokens": 159928,
+      "reportedPromptCachedTokens": 146816,
+      "modelCalls": 2,
+      "replayedAgentSteps": 2,
+      "results": [
+        {
+          "file": "tests/onboarding.e2e.ts",
+          "repeat": 0,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 69091,
+              "agentSteps": [
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 5
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 1,
+                  "cacheMode": "missed",
+                  "replayedActions": 0
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 1,
+                  "cacheMode": "missed",
+                  "replayedActions": 0
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "final-strict-replay",
+      "mode": "codex",
+      "note": "Current full suite; all eight goals replayed.",
+      "localRunDirectory": ".local/runs/2026-11-10T10-25-57.278Z",
+      "sourceReportSha256": "fe0c3372f399ff9686761bd6549a2b9c0cffc8688eac9bb2f755ef3aa203dd61",
+      "runId": "01a1c4fe-3919-7751-aed3-e3c25acf2c56",
+      "status": "passed",
+      "exitCode": 0,
+      "startedAt": "2026-11-10T10:25:58.258Z",
+      "finishedAt": "2026-11-10T10:27:02.086Z",
+      "durationMs": 63828,
+      "summary": {
+        "discovered": 3,
+        "selected": 3,
+        "executed": 3,
+        "passed": 3,
+        "failed": 0,
+        "interrupted": 0,
+        "flaky": 0,
+        "skipped": 0
+      },
+      "runErrorCount": 0,
+      "reportedModelTokens": 0,
+      "reportedPromptCachedTokens": 0,
+      "modelCalls": 0,
+      "replayedAgentSteps": 8,
+      "results": [
+        {
+          "file": "tests/compose.e2e.ts",
+          "repeat": 0,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 14239,
+              "agentSteps": [
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 3
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "file": "tests/onboarding.e2e.ts",
+          "repeat": 0,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 22147,
+              "agentSteps": [
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 5
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 3
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 1
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "file": "tests/profile.e2e.ts",
+          "repeat": 0,
+          "status": "passed",
+          "attempts": [
+            {
+              "index": 0,
+              "status": "passed",
+              "durationMs": 27162,
+              "agentSteps": [
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 9
+                },
+                {
+                  "status": "passed",
+                  "modelCalls": 0,
+                  "cacheMode": "self-finalized",
+                  "replayedActions": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
