@@ -1,0 +1,28 @@
+{
+  "name": "pubky-native-app-pilot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local e2e.com pilot for the native Pubky apps",
+  "engines": {
+    "node": "^22.22.3 || >=24.8.0"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "list": "e2e list --target ios",
+    "build:ios": "bash scripts/build-ios.sh",
+    "test:ios": "node scripts/run.ts ios",
+    "test:ios:ai": "PILOT_MODE=codex node scripts/run.ts ios",
+    "test:ios:locators": "PILOT_MODE=locators node scripts/run.ts ios",
+    "test:android": "node scripts/run.ts android"
+  },
+  "devDependencies": {
+    "@agentclientprotocol/codex-acp": "2.6.0",
+    "@e2e-dev/acp": "0.1.1",
+    "@e2e-dev/mobile": "0.12.6",
+    "@types/node": "24.10.0",
+    "ai": "7.0.163",
+    "e2e": "0.23.0",
+    "typescript": "5.9.3"
+  }
+}

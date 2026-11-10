@@ -1,0 +1,4 @@
+.env.local
+.local/
+.e2e/
+node_modules/

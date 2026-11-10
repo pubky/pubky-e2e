@@ -2,6 +2,8 @@
 
 Mobile cross-app end-to-end automation for the Pubky ecosystem, built with `WebdriverIO + Appium`.
 
+An isolated, local-only [native app pilot](native-app/README.md) evaluates e2e.com on the Pubky iOS simulator. Its dependencies and commands live in `native-app/`; the existing Appium suite remains independently runnable.
+
 ## Purpose
 
 This project validates mobile-first authentication and onboarding journeys where a user starts in a mobile browser (`pubky-app`), is handed off to an installed native app (`pubky-ring` or Bitkit), and returns to the browser to continue.
