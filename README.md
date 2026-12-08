@@ -1,195 +1,77 @@
 # pubky-e2e
 
-Mobile cross-app end-to-end automation for the Pubky ecosystem, built with `WebdriverIO + Appium`.
+Cross-app regression tests for Pubky on staging. One TypeScript journey drives desktop Chromium and Bitkit Android together.
 
-## Purpose
+WebdriverIO's Mocha runner owns the process, because the Bitkit helpers use its globals (`driver`, `$`, `expect`). `playwright-core` launches Chromium inside the same test. It is not Playwright Test. Appium 3 with UiAutomator2 drives one Android emulator. Pubky Ring is not part of this phase.
 
-This project validates mobile-first authentication and onboarding journeys where a user starts in a mobile browser (`pubky-app`), is handed off to an installed native app (`pubky-ring` or Bitkit), and returns to the browser to continue.
+## Journeys
 
-The immediate goal is to provide reliable regression coverage for real-world cross-app behaviours that existing browser-only Cypress tests cannot cover.
+| Journey | What it covers | Status |
+| --- | --- | --- |
+| J1 | Remove in-browser key generation. pubky-app no longer offers that sign-up path. | Done |
+| J2 | SMS sign-up on staging pubky-app, approved in Bitkit Android | This phase |
+| J3 | A seller lists on the marketplace and turns on Bitkit receive | Later |
+| J4 | A second profile buys with Bitkit on regtest | Later |
 
-## Why WebdriverIO + Appium
+Ring on Android and iOS comes after the Bitkit journeys. The old iOS Safari suite is in `legacy/ios-safari/` and is not executed.
 
-- Controls iOS Safari and installed iOS apps in one runtime.
-- Supports app switching (`activateApp`) needed for deep-link handoff flows.
-- Reuses existing operational patterns already used in `pubky-ring` E2E.
-- Better suited than browser-only frameworks for native approval/payment steps.
+## J2
 
-## Scope and delivery phases
+1. Reinstall Bitkit (`to.bitkit.dev`) and finish wallet onboarding. The wallet is new each run.
+2. Open `https://staging.pubky.app` in desktop Chromium (the QR card is hidden below the `md` breakpoint).
+3. Submit the staging SMS number and code.
+4. Continue with Bitkit and copy the `pubkyauth://signup_grant` link.
+5. Enter that link through Bitkit's E2E scan prompt and authorise. Bitkit creates the profile.
+6. Finish tags, follow, and the welcome dialog on pubky-app, publish a post, and compare the pubky with Bitkit.
 
-### Phase 1 (implemented now, iOS simulator)
+Names and posts use `e2e-<run id>`. Accounts are not deleted.
 
-1. SMS signup in `pubky-app` with in-browser key generation, then profile creation and first post assertion.
-2. SMS signup in `pubky-app` with Pubky Ring authorisation, then profile creation and first post assertion.
-3. Existing-key sign-in from `pubky-app` via Pubky Ring, including seed-phrase import prerequisite in Ring.
+## Secrets
 
-### Phase 2 (documented, deferred)
+Set these as environment variables locally, or as repository Actions secrets in CI. The tests fail with the missing names and never print values.
 
-3. Lightning signup in `pubky-app` with invoice payment in Bitkit, then profile creation and first post assertion.
+| Name | Used by |
+| --- | --- |
+| `STAGING_BASIC_AUTH_USER`, `STAGING_BASIC_AUTH_PASS` | Basic auth on staging.pubky.app (realm `pubky-stag`) |
+| `STAGING_SMS_NUMBER`, `STAGING_SMS_CODE` | SMS sign-up. The known staging test number is `+447123456789`. The code comes from the secret. |
+| `BITKIT_BUILD_TOKEN` | APK workflow only. Classic PAT with `read:packages`, used as the Gradle GitHub Packages password. It is not a checkout token. |
+| `BITKIT_SELLER_SEED`, `BITKIT_BUYER_SEED`, `BLOCKTANK_REGTEST_AUTH` | Phases 2 and 3. Typed and forwarded when set. J2 does not need them. |
 
-The third scenario remains documented in this README and in the plan, but intentionally unimplemented for now.
+`BITKIT_BUILD_TOKEN` authenticates as GitHub user `catch-21`.
 
-## Test scenarios
+Copy `.env.example` to `.env` for a local run.
 
-## 1) SMS signup with in-browser keys (`sms-signup-browser-keys.spec.ts`)
+## Bitkit helpers and APK
 
-High-level flow:
-
-1. Open `pubky-app` onboarding in iOS Safari.
-2. Select SMS-based signup and submit staging bypass number/code.
-3. On onboarding install step, choose to create keys in browser.
-4. Complete profile creation.
-5. Create first post and assert it appears in the feed.
-
-Expected result:
-
-- User is authenticated in `pubky-app`.
-- Key generation is completed in browser without Ring app handoff.
-- Profile creation succeeds and first post is visible.
-
-## 2) SMS signup via Pubky Ring (`sms-signup-ring-auth.spec.ts`)
-
-High-level flow:
-
-1. Open `pubky-app` onboarding in iOS Safari.
-2. Select SMS-based signup and submit the staging bypass number.
-3. Proceed to Ring authorisation step and trigger deep-link handoff.
-4. Switch to Pubky Ring and approve the authorisation request.
-5. Switch back to Chrome.
-6. Complete profile creation.
-7. Create first post and assert it appears in the feed.
-
-Expected result:
-
-- User is authenticated in `pubky-app`.
-- Profile creation succeeds.
-- First post is visible.
-
-## 3) Existing-key sign-in via Pubky Ring (`ring-existing-key-signin.spec.ts`)
-
-High-level flow:
-
-1. Start by importing a known staging profile seed phrase in Pubky Ring (with Appium configured using `appium:noReset=false`).
-2. Open `pubky-app` sign-in page in iOS Safari.
-3. Trigger Ring authorisation from `pubky-app`.
-4. Switch to Pubky Ring and approve sign-in using the imported profile.
-5. Switch back to Chrome and assert authenticated route.
-
-Expected result:
-
-- User is signed in to `pubky-app` with the imported Ring profile.
-
-## 3) Lightning signup via Bitkit (`lightning-signup-bitkit.spec.ts`) - deferred
-
-Planned high-level flow:
-
-1. Start lightning signup in `pubky-app`.
-2. Copy generated BOLT11 invoice.
-3. Open Bitkit, restore pre-funded wallet, and pay invoice.
-4. Return to `pubky-app` and wait for payment confirmation.
-5. Complete profile creation and create first post.
-
-Expected result:
-
-- Payment-backed signup completes.
-- User reaches authenticated state and can post.
-
-Current status:
-
-- The spec exists as `describe.skip(...)` and serves as a placeholder for phase 2 implementation.
-
-## Configuration
-
-The target environment is determined by `PUBKY_APP_BASE_URL`.
-
-- Staging example: `https://staging.pubky.app`
-- Production example: `https://pubky.app`
-
-Copy `.env.example` to `.env` and set required values.
-
-### Manual Ring artefact step (current approach)
-
-For now, the Ring simulator app is a manual prerequisite.
-
-1. Obtain a prebuilt Pubky Ring iOS simulator `.app` artefact from `pubky-ring` CI (`.github/workflows/ios-build.yml`).
-2. Place it in the root of this repository.
-3. Ensure `IOS_RING_APP_PATH` points to that path (default: `./pubky-ring.app`).
-
-This project does not auto-download the artefact yet.
-
-Important variables:
-
-- `PUBKY_APP_BASE_URL`: mandatory target URL.
-- `STAGING_BASIC_AUTH_USERNAME`: required when running against staging with basic auth enabled.
-- `STAGING_BASIC_AUTH_PASSWORD`: required when running against staging with basic auth enabled.
-- `STAGING_SMS_BYPASS_NUMBER`: required for SMS signup scenario.
-- `RING_EXISTING_PROFILE_SEED_PHRASE`: required for existing-key Ring sign-in scenario.
-- `IOS_RING_APP_PATH`: local path to the manually placed Ring simulator `.app` artefact.
-
-For iOS Safari staging runs, basic auth is handled through the native Safari auth prompt using the staging auth env values.
-
-## Install
+Helpers are not copied into this repo. `synonymdev/bitkit-e2e-tests` has no `LICENSE` file (`package.json` says ISC). `scripts/fetch-bitkit-e2e.sh` clones that repo at the SHA in `BITKIT_E2E_SHA` into `vendor/bitkit-e2e-tests` (gitignored). Tests import it through the `@bitkit/*` alias in `tsconfig.wdio.json`.
 
 ```bash
-npm install
+npm ci
+npm run bitkit:fetch
 ```
 
-Install the required Appium iOS driver:
+`bitkit:fetch` is safe to repeat. The helper checkout stays put when the SHA already matches. The APK script keeps `aut/bitkit_e2e.apk` unless `BITKIT_APK_REFRESH=1` or `BITKIT_APK_VERSION` is set.
 
-```bash
-npx appium driver install xcuitest
-```
-
-Optional verification:
-
-```bash
-npx appium driver list --installed
-```
+The regtest APK is not a Bitkit GitHub release asset (those are mainnet). `.github/workflows/bitkit-apk.yml` runs nightly and on demand. It finds the latest `synonymdev/bitkit-android` release tag and, when this repo has no `bitkit-<tag>` release carrying `bitkit_e2e.apk`, builds the dev debug variant the way Bitkit's staging E2E workflow does (`E2E=true`, `E2E_BACKEND=network`) and uploads that APK. The Android test workflow downloads the latest such release, or a version pinned with the `bitkit_version` input (`BITKIT_APK_VERSION` locally). `BITKIT_APK_PATH` forces a local file.
 
 ## Run
 
-Run all phase-1 scenarios:
+Node.js 22.
 
 ```bash
-npm run e2e:ios
+npm ci
+npm run typecheck
+npm run lint
+npm run bitkit:fetch
+npm run spike
+BACKEND=regtest npm run e2e:android -- --mochaOpts.grep "@j2"
 ```
 
-Run against staging shortcut:
+`npm run e2e:android` needs an Android emulator, KVM, the APK, and the J2 secrets. `npm run spike` only checks that the helpers import and that Chromium can record a clipboard write.
 
-```bash
-npm run e2e:ios:staging
-```
+## CI
 
-Run against production shortcut:
+- `Bitkit regtest APK` (`.github/workflows/bitkit-apk.yml`): nightly `05:00` UTC, `workflow_dispatch`, and pull requests that change the workflow. Gradle uses `BITKIT_BUILD_TOKEN`. The release is created with the workflow token.
+- `E2E Android` (`.github/workflows/e2e-android.yml`): `workflow_dispatch` and pull requests that change the runner. One Pixel 6, API 33 emulator. J2 may rerun once; the job summary says whether that happened. Artefacts are kept for 7 days.
 
-```bash
-npm run e2e:ios:production
-```
-
-Run a single scenario:
-
-```bash
-npm run e2e:ios -- --spec tests/specs/sms-signup-ring-auth.spec.ts
-```
-
-Check prerequisites:
-
-```bash
-npm run check:prerequisites
-```
-
-## Notes on selectors and stability
-
-- `pubky-app` selectors are currently matched using a resilient fallback strategy where possible.
-- Pubky Ring selectors are currently defined in `tests/pageobjects/pubky-ring.page.ts` and should be updated in code when UI identifiers change.
-- Failure screenshots are written to `artifacts/` for diagnosis.
-
-## CI direction
-
-- Primary target is iOS simulator in GitHub Actions (macOS runner) against staging.
-- The workflow expects the Ring simulator `.app` to exist in this repo path and fails fast if missing.
-- Planned next execution profiles:
-  - Local real iOS device connected to a developer machine.
-  - BrowserStack real iOS devices.
-
-Android emulator execution is currently blocked for Ring ([Google issue 443752805](https://issuetracker.google.com/issues/443752805)).
+Failure artefacts are a Chromium screenshot and trace, an Appium screenshot, redacted page source, and redacted logcat. Redaction replaces known secret values and does not print them.

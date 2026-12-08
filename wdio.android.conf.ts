@@ -1,0 +1,93 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { redact } from './src/lib/env';
+
+const appiumPort = Number(process.env.APPIUM_PORT ?? '4723');
+const androidUdid = process.env.ANDROID_UDID;
+const androidDeviceName = process.env.ANDROID_DEVICE_NAME || 'Pixel_6';
+const androidPlatformVersion = process.env.ANDROID_PLATFORM_VERSION || '13.0';
+const autFilename = process.env.AUT_FILENAME || 'bitkit_e2e.apk';
+const androidApp = path.join(__dirname, 'aut', autFilename);
+const appiumNewCommandTimeout = Number.parseInt(process.env.APPIUM_NEW_COMMAND_TIMEOUT ?? '300', 10);
+
+export const config: WebdriverIO.Config = {
+  runner: 'local',
+  tsConfigPath: './tsconfig.wdio.json',
+  port: appiumPort,
+  specs: [['./test/specs/**/*.e2e.ts']],
+  exclude: [],
+  maxInstances: 1,
+  capabilities: [
+    {
+      platformName: 'Android',
+      'appium:automationName': 'UiAutomator2',
+      ...(process.env.ANDROID_SYSTEM_PORT
+        ? { 'appium:systemPort': Number(process.env.ANDROID_SYSTEM_PORT) }
+        : {}),
+      ...(androidUdid ? { 'appium:udid': androidUdid } : {}),
+      'appium:deviceName': androidDeviceName,
+      'appium:platformVersion': androidPlatformVersion,
+      'appium:app': androidApp,
+      'appium:enforceAppInstall': true,
+      'appium:autoGrantPermissions': true,
+      'appium:newCommandTimeout': appiumNewCommandTimeout,
+    },
+  ],
+  logLevel: 'info',
+  bail: 0,
+  waitforTimeout: 30_000,
+  connectionRetryTimeout: 180_000,
+  connectionRetryCount: 2,
+  services: [
+    [
+      'appium',
+      {
+        args: {
+          port: appiumPort,
+        },
+      },
+    ],
+  ],
+  framework: 'mocha',
+  reporters: ['spec'],
+  mochaOpts: {
+    ui: 'bdd',
+    timeout: 15 * 60 * 1000,
+  },
+  before: () => {
+    if (process.env.BACKEND !== 'regtest') {
+      throw new Error('BACKEND must be regtest for the Bitkit staging journey.');
+    }
+  },
+  afterTest: async (_test, _context, { error }) => {
+    if (!error) return;
+    const directory = path.resolve('artifacts', 'device');
+    fs.mkdirSync(directory, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    try {
+      await browser.saveScreenshot(path.join(directory, `${stamp}.png`));
+    } catch (screenshotError) {
+      console.warn(
+        `Device screenshot skipped: ${screenshotError instanceof Error ? screenshotError.message : 'unknown error'}`,
+      );
+    }
+    try {
+      const source = await browser.getPageSource();
+      fs.writeFileSync(path.join(directory, `${stamp}.xml`), redact(source));
+    } catch (sourceError) {
+      console.warn(
+        `Device page source skipped: ${sourceError instanceof Error ? sourceError.message : 'unknown error'}`,
+      );
+    }
+    try {
+      const log = execFileSync('adb', ['logcat', '-d', '-t', '2000'], {
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      fs.writeFileSync(path.join(directory, `${stamp}.logcat.txt`), redact(log));
+    } catch (logError) {
+      console.warn(`logcat skipped: ${logError instanceof Error ? logError.message : 'unknown error'}`);
+    }
+  },
+};
