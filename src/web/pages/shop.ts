@@ -39,8 +39,29 @@ export async function copyShopAuthLink(page: Page): Promise<string> {
   return copyPubkyAuthLink(page, shop);
 }
 
+async function clientRegion(page: Page): Promise<string> {
+  try {
+    const url = new URL('/shop-embed/api/marketplace/client-region', page.url());
+    const response = await page.request.get(url.href, { timeout: 20_000 });
+    if (!response.ok()) return `HTTP ${response.status()}`;
+    const body = (await response.json()) as { country?: unknown };
+    return typeof body.country === 'string' && body.country ? body.country : 'unknown';
+  } catch {
+    return 'unreadable';
+  }
+}
+
 export async function enableShopReceiving(page: Page): Promise<'already' | 'needs-approval'> {
   const frame = shopFrame(page);
+  const held = frame.getByText(/selling isn't available/i);
+  if (await held.first().isVisible().catch(() => false)) {
+    const line = (await held.first().innerText().catch(() => 'Selling is held.')).replace(/\s+/g, ' ').trim();
+    const country = await clientRegion(page);
+    throw new Error(
+      `Shop held selling: ${line} The staging edge reported country ${country}. listing.register is refused for that seller IP, and a client region header does not change the country.`,
+    );
+  }
+
   const connected = frame.getByText('Wallet connected', { exact: false });
   if (await connected.isVisible().catch(() => false)) return 'already';
 
