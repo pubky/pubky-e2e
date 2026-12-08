@@ -119,7 +119,7 @@ jobs:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-33-x86_64-pixel_6
+          key: avd-33-x86_64-pixel_6-p2048
 
       - name: Create AVD and generate snapshot for caching
         if: steps.avd-cache.outputs.cache-hit != 'true'
@@ -130,7 +130,7 @@ jobs:
           arch: x86_64
           avd-name: Pixel_6
           force-avd-creation: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
           disable-animations: false
           script: echo "Generated AVD snapshot for caching."
 
@@ -145,7 +145,7 @@ jobs:
           arch: x86_64
           avd-name: Pixel_6
           force-avd-creation: false
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
           script: npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j2' }}
@@ -161,7 +161,7 @@ jobs:
           arch: x86_64
           avd-name: Pixel_6
           force-avd-creation: false
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
           script: npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j2' }}
