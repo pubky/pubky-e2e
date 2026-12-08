@@ -136,19 +136,6 @@ jobs:
           sudo apt-get clean
           df -h /
 
-      - name: Create AVD and generate snapshot for caching
-        if: steps.avd-cache.outputs.cache-hit != 'true'
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          profile: pixel_6
-          api-level: 33
-          arch: x86_64
-          avd-name: Pixel_6
-          force-avd-creation: false
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
-          disable-animations: false
-          script: echo "Generated AVD snapshot for caching."
-
       - name: Install ffmpeg
         run: |
           set -euo pipefail
@@ -162,6 +149,25 @@ jobs:
           fi
           ffmpeg -version | head -n 1
 
+      - name: Proton egress
+        id: proton
+        env:
+          PROTONVPN_WG_CONFIG: ${{ secrets.PROTONVPN_WG_CONFIG }}
+        run: bash scripts/proton-egress.sh
+
+      - name: Create AVD and generate snapshot for caching
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          profile: pixel_6
+          api-level: 33
+          arch: x86_64
+          avd-name: Pixel_6
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
+          disable-animations: false
+          script: echo "Generated AVD snapshot for caching."
+
       - name: Run J2
         id: j2
         continue-on-error: true
@@ -174,7 +180,10 @@ jobs:
           avd-name: Pixel_6
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
-          script: npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
+          script: |
+            set -euo pipefail
+            bash scripts/verify-emulator-egress.sh
+            npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[23]' }}
 
@@ -190,7 +199,10 @@ jobs:
           avd-name: Pixel_6
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
-          script: npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
+          script: |
+            set -euo pipefail
+            bash scripts/verify-emulator-egress.sh
+            npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[23]' }}
 
@@ -207,6 +219,14 @@ jobs:
               echo "One rerun is allowed so a single emulator hiccup is visible. There is no third attempt."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop Proton egress
+        if: always()
+        run: bash scripts/proton-egress-down.sh
+
+      - name: Redact sensitive recording frames
+        if: always()
+        run: npm run videos:redact
 
       - name: Combine screen recordings
         if: always()

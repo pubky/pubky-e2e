@@ -35,7 +35,9 @@ Names and posts use `e2e-<run id>`. Accounts are not deleted.
 
 The seller seed is reused, so the sign-in and receiving steps have to accept either a first run or a later one. Cleanup deletes this run's listing and stale `e2e-*` listings older than a day, and a cleanup error does not fail the run.
 
-Staging holds selling for some countries. `GET /shop-embed/api/marketplace/client-region` reports the edge country, and the marketplace service refuses `listing.register` when that seller IP is blocked. GitHub-hosted runners are reported as `US`, and sending `x-client-region` or `x-vercel-ip-country` does not change the answer. J3 cannot publish from those runners while the United States stays blocked.
+Staging holds selling in the EU, the UK, and the US. `GET /shop-embed/api/marketplace/client-region` reports the edge country, and the marketplace service refuses `listing.register` for a blocked seller IP. A client region header does not change that answer. CI brings up `PROTONVPN_WG_CONFIG` (a Proton WireGuard config, Switzerland with Canada as the fallback) before the emulator boots, checks the shop country, and fails immediately when it is blocked. GitHub's own address ranges stay on the runner's original gateway so artefact and release downloads still work. When the secret is unset, the tunnel is skipped and J3 is reported as skipped, so J2 can still pass.
+
+Bitkit sometimes restores savings and then shows "SPENDING BALANCE ERROR" for the Lightning wallet. The test taps Try Again a few times and continues once the wallet home is up. J3 does not send a Lightning payment.
 
 ## Secrets
 
@@ -47,6 +49,7 @@ Set these as environment variables locally, or as repository Actions secrets in 
 | `STAGING_SMS_NUMBER`, `STAGING_SMS_CODE` | SMS sign-up. The known staging test number is `+447123456789`. The code comes from the secret. |
 | `BITKIT_BUILD_TOKEN` | APK workflow only. Classic PAT with `read:packages`, used as the Gradle GitHub Packages password. It is not a checkout token. |
 | `BITKIT_SELLER_SEED`, `BITKIT_BUYER_SEED`, `BLOCKTANK_REGTEST_AUTH` | Phases 2 and 3. Typed and forwarded when set. J2 does not need them. |
+| `PROTONVPN_WG_CONFIG` | Full Proton WireGuard config (wg-quick). CI exits through it before any staging traffic. Unset skips J3. Never commit it. |
 
 `BITKIT_BUILD_TOKEN` authenticates as GitHub user `catch-21`.
 
@@ -98,3 +101,5 @@ gh run download <run-id> --repo pubky/pubky-e2e -n e2e-videos-1
 ```
 
 Android's `screenrecord` stores at most 180 seconds in one chunk. Appium continues up to 30 minutes and joins the chunks with ffmpeg when a test runs longer than that. The browser recording starts when Chromium opens, after Bitkit's wallet onboarding, so the left side of `combined.mp4` holds its first frame until then.
+
+The mnemonic entry and the SMS number and code are blacked out afterwards. The recording is not paused, and `timing.json` keeps the original start times, so `combined.mp4` stays in sync. A window that cannot be blacked out is deleted rather than uploaded.

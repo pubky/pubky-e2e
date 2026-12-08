@@ -125,3 +125,41 @@ export async function stopAndroidRecording(): Promise<void> {
   fs.writeFileSync(path.join(directory, androidFile), bytes);
   console.log(`Android recording saved (${bytes.length} bytes) to artifacts/videos/${path.basename(directory)}/${androidFile}`);
 }
+
+const REDACTION_PAD_BEFORE_MS = 250;
+const REDACTION_PAD_AFTER_MS = 3_000;
+
+function recordingStartedAt(surface: 'browser' | 'android'): number | undefined {
+  if (!attempt) return undefined;
+  const timing = readTiming(attempt.directory);
+  const value = surface === 'browser' ? timing.browserStartedAtMs : timing.androidStartedAtMs;
+  return typeof value === 'number' ? value : undefined;
+}
+
+function noteRedaction(surface: 'browser' | 'android', startMs: number, endMs: number): void {
+  if (!attempt) return;
+  const file = surface === 'browser' ? attempt.browserFile : attempt.androidFile;
+  const line = JSON.stringify({
+    file,
+    startedAtMs: recordingStartedAt(surface),
+    startMs,
+    endMs,
+  });
+  fs.appendFileSync(path.join(attempt.directory, 'redactions.ndjson'), `${line}\n`);
+}
+
+/**
+ * Blacks these frames out after the run. The recording itself is not paused,
+ * so timing.json and the side-by-side sync stay on the wall clock.
+ */
+export async function withRecordingRedaction<T>(
+  surface: 'browser' | 'android',
+  action: () => Promise<T>,
+): Promise<T> {
+  const startMs = Date.now() - REDACTION_PAD_BEFORE_MS;
+  try {
+    return await action();
+  } finally {
+    noteRedaction(surface, startMs, Date.now() + REDACTION_PAD_AFTER_MS);
+  }
+}

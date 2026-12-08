@@ -1,9 +1,14 @@
 import type { Page } from 'playwright-core';
+import { withRecordingRedaction } from '../../lib/videos';
 import { readCopiedText } from '../browser';
 
 const SIGNUP_GRANT = /^pubkyauth:\/\/signup_grant\?/;
 
 export async function submitSmsCode(page: Page, phoneNumber: string, code: string): Promise<void> {
+  await withRecordingRedaction('browser', () => fillSmsCode(page, phoneNumber, code));
+}
+
+async function fillSmsCode(page: Page, phoneNumber: string, code: string): Promise<void> {
   await page.locator('[data-testid="human-sms-card-receive-sms-btn"]').click();
   await page.locator('input[type="tel"]').fill(phoneNumber);
   await page.locator('#human-phone-send-code-btn').click();

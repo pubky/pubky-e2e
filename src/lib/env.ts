@@ -17,7 +17,12 @@ export const LATER_PHASE_SECRET_NAMES = [
   'BLOCKTANK_REGTEST_AUTH',
 ] as const;
 
-const REDACTABLE_NAMES = [...J2_SECRET_NAMES, ...LATER_PHASE_SECRET_NAMES, 'BITKIT_BUILD_TOKEN'] as const;
+const REDACTABLE_NAMES = [
+  ...J2_SECRET_NAMES,
+  ...LATER_PHASE_SECRET_NAMES,
+  'BITKIT_BUILD_TOKEN',
+  'PROTONVPN_WG_CONFIG',
+] as const;
 
 function read(name: string): string {
   return process.env[name]?.trim() ?? '';

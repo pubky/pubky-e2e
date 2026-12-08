@@ -4,6 +4,7 @@ import { authorisePubkyLink } from '../../src/device/bitkit-auth';
 import { restoreWalletFromSeed } from '../../src/device/bitkit-wallet';
 import { blocktankAuthConfigured } from '../../src/lib/blocktank';
 import { requireJ3Env } from '../../src/lib/env';
+import { fetchShopCountry, sellingBlockReason } from '../../src/lib/exit-country';
 import { RUN_ID } from '../../src/lib/run';
 import { keepAppiumAlive } from '../../src/lib/session';
 import { currentRecording } from '../../src/lib/videos';
@@ -140,7 +141,18 @@ describe('J3 seller listing approved in Bitkit', () => {
     }
   });
 
-  it('lists a regtest item as the seller wallet @j3', async () => {
+  it('lists a regtest item as the seller wallet @j3', async function () {
+    const skip = process.env.J3_SKIP_REASON?.trim();
+    if (skip) {
+      console.warn(skip);
+      this.skip();
+      return;
+    }
+    const country = await fetchShopCountry();
+    console.log(`J3: shop client-region ${country || 'unread'}`);
+    const blocked = sellingBlockReason(country, 'Shop client-region');
+    if (blocked) throw new Error(blocked);
+
     const env = requireJ3Env();
     const title = listingTitle();
     cleanup.title = title;
