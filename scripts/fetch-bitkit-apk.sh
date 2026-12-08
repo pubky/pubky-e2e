@@ -9,6 +9,11 @@
 #      include bitkit_e2e.apk.
 set -euo pipefail
 
+# Actions sets GITHUB_TOKEN. Current gh refuses to run until GH_TOKEN is set as well.
+if [[ -z "${GH_TOKEN:-}" && -n "${GITHUB_TOKEN:-}" ]]; then
+  export GH_TOKEN="$GITHUB_TOKEN"
+fi
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$ROOT/aut"
 OUT="$DEST/bitkit_e2e.apk"
@@ -50,10 +55,23 @@ if [[ -n "${BITKIT_APK_VERSION:-}" ]]; then
       ;;
   esac
 else
-  release_tag="$(
-    gh api "repos/${REPO}/releases?per_page=100" \
-      --jq '[.[] | select(.draft | not) | select(.tag_name | startswith("bitkit-")) | select(any(.assets[]; .name == "bitkit_e2e.apk"))][0].tag_name // ""'
-  )"
+  wait_seconds="${BITKIT_APK_WAIT_SECONDS:-0}"
+  deadline=$((SECONDS + wait_seconds))
+  while true; do
+    release_tag="$(
+      gh api "repos/${REPO}/releases?per_page=100" \
+        --jq '[.[] | select(.draft | not) | select(.tag_name | startswith("bitkit-")) | select(any(.assets[]; .name == "bitkit_e2e.apk"))][0].tag_name // ""'
+    )"
+    if [[ -n "$release_tag" && "$release_tag" != "null" ]]; then
+      break
+    fi
+    if [[ "$wait_seconds" -eq 0 || SECONDS -ge "$deadline" ]]; then
+      release_tag=""
+      break
+    fi
+    echo "No bitkit-* release with bitkit_e2e.apk yet. Waiting for the APK workflow."
+    sleep 30
+  done
 fi
 
 if [[ -z "$release_tag" || "$release_tag" == "null" ]]; then

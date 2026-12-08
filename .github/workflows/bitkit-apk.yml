@@ -24,6 +24,9 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      # gh in Actions does not read GITHUB_TOKEN unless it is also exported as GH_TOKEN.
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout pubky-e2e
         uses: actions/checkout@v4
