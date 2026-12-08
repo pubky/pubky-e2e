@@ -10,7 +10,7 @@ on:
       grep:
         description: "Mocha grep"
         required: false
-        default: "@j2"
+        default: "@j2|@j3"
         type: string
   pull_request:
     paths:
@@ -58,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=()
-          for name in STAGING_BASIC_AUTH_USER STAGING_BASIC_AUTH_PASS STAGING_SMS_NUMBER STAGING_SMS_CODE; do
+          for name in STAGING_BASIC_AUTH_USER STAGING_BASIC_AUTH_PASS STAGING_SMS_NUMBER STAGING_SMS_CODE BITKIT_SELLER_SEED; do
             if [ -z "${!name}" ]; then
               missing+=("$name")
             fi
@@ -165,7 +165,7 @@ jobs:
       - name: Run J2
         id: j2
         continue-on-error: true
-        timeout-minutes: 35
+          timeout-minutes: 50
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -176,12 +176,12 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
           script: npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
-          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j2' }}
+          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j2|@j3' }}
 
       - name: Rerun J2 once
         id: j2_retry
         if: steps.j2.outcome == 'failure'
-        timeout-minutes: 35
+          timeout-minutes: 50
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -192,7 +192,7 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
           script: npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
-          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j2' }}
+          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j2|@j3' }}
 
       - name: Summarise attempts
         if: always()

@@ -9,6 +9,16 @@ export function swipeFullScreen(
   options?: { upStartYPercent?: number; upEndYPercent?: number },
 ): Promise<void>;
 export function completeOnboarding(options?: { enableUsdt?: boolean }): Promise<void>;
+export function restoreWallet(
+  seed: string,
+  options?: {
+    passphrase?: string;
+    expectQuickPayTimedSheet?: boolean;
+    expectBackupSheet?: boolean;
+    expectBackGroundPaymentsSheet?: boolean;
+    reinstall?: boolean;
+  },
+): Promise<void>;
 export function enterAddressViaScanPrompt(
   address: string,
   options?: { acceptCameraPermission?: boolean },

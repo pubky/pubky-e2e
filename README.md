@@ -10,7 +10,7 @@ WebdriverIO's Mocha runner owns the process, because the Bitkit helpers use its 
 | --- | --- | --- |
 | J1 | Remove in-browser key generation. pubky-app no longer offers that sign-up path. | Done |
 | J2 | SMS sign-up on staging pubky-app, approved in Bitkit Android | This phase |
-| J3 | A seller lists on the marketplace and turns on Bitkit receive | Later |
+| J3 | A seller restores a Bitkit wallet, signs in, enables receiving, and publishes a listing | This phase |
 | J4 | A second profile buys with Bitkit on regtest | Later |
 
 Ring on Android and iOS comes after the Bitkit journeys. The old iOS Safari suite is in `legacy/ios-safari/` and is not executed.
