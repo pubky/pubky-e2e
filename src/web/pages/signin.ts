@@ -1,10 +1,10 @@
 import type { Page } from 'playwright-core';
+import { clickHydrated } from '../hydrate';
 import { copyPubkyAuthLink } from './auth-link';
 
 export async function openSignIn(page: Page, baseUrl: string): Promise<void> {
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-  await page.locator('#header-sign-in-btn').click();
-  await page.waitForURL((url) => url.pathname === '/sign-in', { timeout: 60_000 });
+  await clickHydrated(page, '#header-sign-in-btn', (url) => url.pathname === '/sign-in');
   // Staging's sign-in QR is one control for Ring and Bitkit. It does not use sign-in-qr-card.
   await page.locator('button[aria-label="Copy authentication link"]').waitFor({ state: 'visible', timeout: 60_000 });
 }
