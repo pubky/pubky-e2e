@@ -7,6 +7,7 @@ import { authoriseSignupInBitkit } from '../../src/device/bitkit-signup';
 import { requireJ2Env } from '../../src/lib/env';
 import { RUN_ID } from '../../src/lib/run';
 import { keepAppiumAlive } from '../../src/lib/session';
+import { currentRecording } from '../../src/lib/videos';
 import { launchStagingBrowser, type StagingBrowser } from '../../src/web/browser';
 import { copyProfilePublicKey, createHomePost } from '../../src/web/pages/home';
 import { startSignUp } from '../../src/web/pages/landing';
@@ -37,6 +38,7 @@ describe('J2 SMS sign-up approved in Bitkit', () => {
         baseUrl: env.pubkyAppBaseUrl,
         username: env.basicAuthUser,
         password: env.basicAuthPass,
+        recordVideoTo: currentRecording(),
       });
       stopKeepAlive = keepAppiumAlive();
       await startSignUp(web.page, env.pubkyAppBaseUrl);
@@ -76,8 +78,11 @@ describe('J2 SMS sign-up approved in Bitkit', () => {
     } finally {
       stopKeepAlive?.();
       if (web) {
-        await web.saveArtefacts(path.resolve('artifacts', 'web'));
-        await web.close();
+        try {
+          await web.saveArtefacts(path.resolve('artifacts', 'web'));
+        } finally {
+          await web.close();
+        }
       }
     }
   });

@@ -7,6 +7,7 @@
     "bitkit:fetch": "bash scripts/fetch-bitkit-e2e.sh && bash scripts/fetch-bitkit-apk.sh",
     "e2e:android": "wdio run ./wdio.android.conf.ts",
     "spike": "tsx --tsconfig tsconfig.wdio.json scripts/spike-import.ts",
+    "videos:combine": "tsx scripts/combine-videos.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
   },

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { redact } from './src/lib/env';
+import { beginRecording, startAndroidRecording, stopAndroidRecording } from './src/lib/videos';
 
 const appiumPort = Number(process.env.APPIUM_PORT ?? '4723');
 const androidUdid = process.env.ANDROID_UDID;
@@ -60,7 +61,18 @@ export const config: WebdriverIO.Config = {
       throw new Error('BACKEND must be regtest for the Bitkit staging journey.');
     }
   },
+  beforeTest: async (test) => {
+    beginRecording(test.file);
+    await startAndroidRecording();
+  },
   afterTest: async (_test, _context, { error }) => {
+    try {
+      await stopAndroidRecording();
+    } catch (recordingError) {
+      console.warn(
+        `Android recording was not saved: ${recordingError instanceof Error ? recordingError.message : 'unknown error'}`,
+      );
+    }
     if (!error) return;
     const directory = path.resolve('artifacts', 'device');
     fs.mkdirSync(directory, { recursive: true });
@@ -89,5 +101,12 @@ export const config: WebdriverIO.Config = {
     } catch (logError) {
       console.warn(`logcat skipped: ${logError instanceof Error ? logError.message : 'unknown error'}`);
     }
+  },
+  after: async () => {
+    await stopAndroidRecording().catch((recordingError: unknown) => {
+      console.warn(
+        `Android recording was not saved: ${recordingError instanceof Error ? recordingError.message : 'unknown error'}`,
+      );
+    });
   },
 };

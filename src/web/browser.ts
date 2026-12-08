@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
+import { noteBrowserRecordingStart } from '../lib/videos';
 
 /**
  * Records navigator.clipboard.writeText into window.__copied, then still calls the
@@ -39,9 +40,15 @@ export async function launchStagingBrowser(options: {
   baseUrl: string;
   username: string;
   password: string;
+  /** When set, the context records a 1280x720 video flushed to this file on close. */
+  recordVideoTo?: { directory: string; browserFile: string };
 }): Promise<StagingBrowser> {
   const browser = await chromium.launch({ headless: process.env.HEADED !== '1' });
   const origin = new URL(options.baseUrl).origin;
+  const videoScratch = options.recordVideoTo
+    ? path.join(options.recordVideoTo.directory, `.scratch-${options.recordVideoTo.browserFile}`)
+    : undefined;
+  if (videoScratch) fs.mkdirSync(videoScratch, { recursive: true });
   const context = await browser.newContext({
     viewport: { width: 1280, height: 900 },
     httpCredentials: {
@@ -49,7 +56,11 @@ export async function launchStagingBrowser(options: {
       password: options.password,
     },
     permissions: ['clipboard-read', 'clipboard-write'],
+    ...(videoScratch
+      ? { recordVideo: { dir: videoScratch, size: { width: 1280, height: 720 } } }
+      : {}),
   });
+  if (options.recordVideoTo) noteBrowserRecordingStart(Date.now());
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
   await context.tracing.start({ screenshots: true, snapshots: true });
   await context.addInitScript(clipboardInitScript);
@@ -57,6 +68,7 @@ export async function launchStagingBrowser(options: {
   page.setDefaultTimeout(30_000);
 
   let traceSaved = false;
+  let closed = false;
   return {
     browser,
     context,
@@ -73,7 +85,22 @@ export async function launchStagingBrowser(options: {
       });
     },
     close: async () => {
+      if (closed) return;
+      closed = true;
+      const recording = page.video();
+      const target = options.recordVideoTo
+        ? path.join(options.recordVideoTo.directory, options.recordVideoTo.browserFile)
+        : undefined;
+      await context.close().catch(() => undefined);
+      if (recording && target) {
+        await recording.saveAs(target).catch((error: unknown) => {
+          console.warn(`Browser video was not saved: ${error instanceof Error ? error.message : 'unknown error'}`);
+        });
+      }
       await browser.close().catch(() => undefined);
+      if (videoScratch && target && fs.existsSync(target) && fs.statSync(target).size > 0) {
+        fs.rmSync(videoScratch, { recursive: true, force: true });
+      }
     },
   };
 }

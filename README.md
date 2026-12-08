@@ -72,6 +72,18 @@ BACKEND=regtest npm run e2e:android -- --mochaOpts.grep "@j2"
 ## CI
 
 - `Bitkit regtest APK` (`.github/workflows/bitkit-apk.yml`): nightly `05:00` UTC, `workflow_dispatch`, and pull requests that change the workflow. Gradle uses `BITKIT_BUILD_TOKEN`. The release is created with the workflow token.
-- `E2E Android` (`.github/workflows/e2e-android.yml`): `workflow_dispatch` and pull requests that change the runner. One Pixel 6, API 33 emulator. J2 may rerun once; the job summary says whether that happened. Artefacts are kept for 7 days.
+- `E2E Android` (`.github/workflows/e2e-android.yml`): `workflow_dispatch` and pull requests that change the runner. One Pixel 6, API 33 emulator. J2 may rerun once; the job summary says whether that happened. Screenshots and logs are kept for 7 days. Screen recordings are kept for 14 days.
 
-Failure artefacts are a Chromium screenshot and trace, an Appium screenshot, redacted page source, and redacted logcat. Redaction replaces known secret values and does not print them.
+Failure artefacts are a Chromium screenshot and trace, an Appium screenshot, redacted page source, and redacted logcat. Redaction replaces known secret values and does not print them. The recordings are not redacted, so a video can show the SMS screen.
+
+## Recordings
+
+Every Android run records both screens. Playwright writes `artifacts/videos/<spec>/browser-*.webm` (1280×720) for the Chromium window. Appium's `startRecordingScreen` writes `android-*.mp4` for the emulator. `timing.json` in that folder stores each recording's wall-clock start, in milliseconds since the epoch. `npm run videos:combine` uses those times to delay the later video, then stacks the browser on the left and Bitkit on the right into `combined.mp4`.
+
+On a finished Actions run, open the run page and download the artefact `e2e-videos-<attempt>` (the attempt is 1 unless the job was re-run). The same files are also in `e2e-android-artefacts`. From a checkout with `gh`:
+
+```bash
+gh run download <run-id> --repo pubky/pubky-e2e -n e2e-videos-1
+```
+
+Android's `screenrecord` stores at most 180 seconds in one chunk. Appium continues up to 30 minutes and joins the chunks with ffmpeg when a test runs longer than that. The browser recording starts when Chromium opens, after Bitkit's wallet onboarding, so the left side of `combined.mp4` holds its first frame until then.
