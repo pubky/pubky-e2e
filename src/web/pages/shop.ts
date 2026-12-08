@@ -54,6 +54,19 @@ async function clientRegion(page: Page): Promise<string> {
 export async function enableShopReceiving(page: Page): Promise<'already' | 'needs-approval'> {
   const frame = shopFrame(page);
   const held = frame.getByText(/selling isn't available/i);
+  const connected = frame.getByText('Wallet connected', { exact: false });
+  const selling = frame.getByRole('button', { name: /enable selling/i });
+  const connect = frame.locator('[data-testid="get-paid-connect-bitkit"]');
+  const bitcoin = frame.locator('[data-testid="payment-method-status-bitcoin"]');
+  const ready = held.or(connected).or(selling).or(connect).or(bitcoin);
+  try {
+    await ready.first().waitFor({ state: 'visible', timeout: 60_000 });
+  } catch {
+    const country = await clientRegion(page);
+    const snippet = (await frame.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 240);
+    throw new Error(`Shop settings did not offer Bitkit setup. Edge country ${country}. Visible text: ${snippet}`);
+  }
+
   if (await held.first().isVisible().catch(() => false)) {
     const line = (await held.first().innerText().catch(() => 'Selling is held.')).replace(/\s+/g, ' ').trim();
     const country = await clientRegion(page);
@@ -62,10 +75,8 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     );
   }
 
-  const connected = frame.getByText('Wallet connected', { exact: false });
   if (await connected.isVisible().catch(() => false)) return 'already';
 
-  const selling = frame.getByRole('button', { name: /enable selling/i });
   if (await selling.isVisible().catch(() => false)) {
     await selling.click();
     const authorize = frame.getByRole('button', { name: /authorize with bitkit/i });
@@ -73,7 +84,6 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     return 'needs-approval';
   }
 
-  const connect = frame.locator('[data-testid="get-paid-connect-bitkit"]');
   if (await connect.isVisible().catch(() => false)) {
     await connect.click();
     const authorize = frame.getByRole('button', { name: /authorize with bitkit/i });
@@ -81,9 +91,7 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     return 'needs-approval';
   }
 
-  if (await frame.locator('[data-testid="payment-method-status-bitcoin"]').isVisible().catch(() => false)) {
-    return 'already';
-  }
+  if (await bitcoin.isVisible().catch(() => false)) return 'already';
   throw new Error('Shop did not offer Bitkit setup and did not show a connected wallet.');
 }
 
