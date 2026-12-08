@@ -121,6 +121,24 @@ jobs:
             ~/.android/adb*
           key: avd-33-x86_64-pixel_6-p2048
 
+      - name: Create a small Pixel 6 AVD
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          export PATH="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools:$PATH"
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-33" "system-images;android-33;google_apis;x86_64"
+          echo no | avdmanager create avd --force -n Pixel_6 -k "system-images;android-33;google_apis;x86_64" -d pixel_6
+          ini="$HOME/.android/avd/Pixel_6.avd/config.ini"
+          if grep -q '^disk.dataPartition.size=' "$ini"; then
+            sed -i 's/^disk.dataPartition.size=.*/disk.dataPartition.size=2048M/' "$ini"
+          else
+            printf '\ndisk.dataPartition.size=2048M\n' >> "$ini"
+          fi
+          grep '^disk.dataPartition.size=' "$ini"
+          df -h "$HOME" /
+
       - name: Create AVD and generate snapshot for caching
         if: steps.avd-cache.outputs.cache-hit != 'true'
         uses: reactivecircus/android-emulator-runner@v2
