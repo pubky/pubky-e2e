@@ -133,8 +133,8 @@ export const LISTING_PRICE_BTC = '0.000015';
 
 export async function publishListing(page: Page, title: string): Promise<void> {
   const frame = shopFrame(page);
-  await frame.locator('[name="title"]').fill(title);
-  await frame.locator('[name="description"]').fill('Regtest listing created by pubky-e2e.');
+  await frame.locator('input[name="title"]').fill(title);
+  await frame.locator('textarea[name="description"]').fill('Regtest listing created by pubky-e2e.');
   await frame.locator('input[type="file"]').first().setInputFiles({
     name: 'e2e.png',
     mimeType: 'image/png',
