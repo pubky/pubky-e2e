@@ -39,6 +39,15 @@ export async function copyShopAuthLink(page: Page): Promise<string> {
   return copyPubkyAuthLink(page, shop);
 }
 
+async function shopVisibleText(page: Page): Promise<string> {
+  const parts = await Promise.all(page.frames().map((frame) => frame.locator('body').innerText().catch(() => '')));
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function bitcoinIsConnected(text: string): boolean {
+  return /\bbitcoin\b/i.test(text) && /\bconnected\b/i.test(text);
+}
+
 async function clientRegion(page: Page): Promise<string> {
   try {
     const url = new URL('/shop-embed/api/marketplace/client-region', page.url());
@@ -82,12 +91,8 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     if (label.includes('connected')) return 'already';
   }
   if (await connectedBadge.first().isVisible().catch(() => false)) return 'already';
-  const visible = (
-    await Promise.all(page.frames().map((item) => item.locator('body').innerText().catch(() => '')))
-  )
-    .join(' ')
-    .replace(/\s+/g, ' ');
-  if (/\bbitcoin\b/i.test(visible) && /\bconnected\b/i.test(visible)) {
+  const visible = await shopVisibleText(page);
+  if (bitcoinIsConnected(visible)) {
     console.log('Shop Bitcoin method is already connected.');
     return 'already';
   }
@@ -97,6 +102,19 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     await selling.click();
     const authorize = frame.getByRole('button', { name: /authorize with bitkit/i });
     if (await authorize.isVisible().catch(() => false)) await authorize.click();
+    const deadline = Date.now() + 25_000;
+    while (Date.now() < deadline) {
+      if (bitcoinIsConnected(await shopVisibleText(page))) {
+        console.log('Shop Bitcoin method connected after Enable selling.');
+        return 'already';
+      }
+      const copy = frame.locator('button[aria-label="Copy authorization link"], button[aria-label="Copy authentication link"]');
+      if (await copy.first().isVisible().catch(() => false)) return 'needs-approval';
+      await page.waitForTimeout(500);
+    }
+    const after = await shopVisibleText(page);
+    if (bitcoinIsConnected(after)) return 'already';
+    console.log(`Shop settings after Enable selling: ${after.slice(0, 300)}`);
     return 'needs-approval';
   }
 
