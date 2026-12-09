@@ -82,6 +82,16 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     if (label.includes('connected')) return 'already';
   }
   if (await connectedBadge.first().isVisible().catch(() => false)) return 'already';
+  const visible = (
+    await Promise.all(page.frames().map((item) => item.locator('body').innerText().catch(() => '')))
+  )
+    .join(' ')
+    .replace(/\s+/g, ' ');
+  if (/\bbitcoin\b/i.test(visible) && /\bconnected\b/i.test(visible)) {
+    console.log('Shop Bitcoin method is already connected.');
+    return 'already';
+  }
+  console.log(`Shop settings excerpt: ${visible.slice(0, 300)}`);
 
   if (await selling.isVisible().catch(() => false)) {
     await selling.click();
