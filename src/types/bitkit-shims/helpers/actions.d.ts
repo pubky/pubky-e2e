@@ -24,6 +24,7 @@ export function enterAddressViaScanPrompt(
   options?: { acceptCameraPermission?: boolean },
 ): Promise<void>;
 export function getSeed(options?: { readBeforeReveal?: boolean }): Promise<string>;
+export function getClipboardPlaintext(): Promise<string>;
 export function getTotalBalance(): Promise<number>;
 export function getReceiveAddress(which?: 'bitcoin' | 'lightning'): Promise<string>;
 export function dragOnElement(

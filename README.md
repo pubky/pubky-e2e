@@ -10,6 +10,7 @@ WebdriverIO's Mocha runner owns the process, because the Bitkit helpers use its 
 | --- | --- |
 | signup-sms-bitkit | SMS sign-up on staging pubky-app, approved in Bitkit Android |
 | seller-listing-bitkit | A seller restores a Bitkit wallet, signs in, enables receiving, and publishes a listing |
+| buyer-purchase-bitkit | A second profile buys a listing with Bitkit on regtest |
 
 Ring on Android and iOS comes after the Bitkit journeys. The old iOS Safari suite is in `legacy/ios-safari/` and is not executed.
 
@@ -41,6 +42,19 @@ Staging holds selling in the EU, the UK, and the US. `GET /shop-embed/api/market
 
 Bitkit sometimes restores savings and then shows "SPENDING BALANCE ERROR" for the Lightning wallet. The test taps Try Again a few times and continues once the wallet home is up. seller-listing-bitkit does not send a Lightning payment.
 
+## buyer-purchase-bitkit
+
+1. Restore the seller wallet and publish a digital listing titled `e2e-<run id>-buy` at 1500 sats, using the same shop helpers as seller-listing-bitkit.
+2. Reinstall Bitkit and restore `BITKIT_BUYER_SEED`. The seed is not logged, and the restore is blacked out of the recording.
+3. Copy the buyer public key from Bitkit and resolve its PKARR record. The seed is not used for that lookup.
+4. When that key has no profile on staging's homeserver, sign the buyer up with SMS. When it does, sign in with Bitkit. A sign-in that stays on Authorizing is a known failure.
+5. If the on-chain balance cannot cover the price and a miner fee, deposit regtest coins with `BLOCKTANK_REGTEST_AUTH` and mine one block.
+6. Open the listing, check out with Bitkit, and swipe to pay. Mine one block afterwards.
+7. The buyer orders page and the seller orders page both show the listing as paid. If the first payment does not, the test pays once more. [pubky/locks#105](https://github.com/pubky/locks/issues/105) describes a second payment when more than one device is involved.
+8. Delete the listing. A cleanup error does not fail the run.
+
+buyer-purchase-bitkit runs after signup-sms-bitkit and seller-listing-bitkit on the same emulator. It is skipped when the buyer seed, the Blocktank secret, or the Proton config is missing. The buyer sign-in hang has not been re-run: GitHub Actions refused to start the runner because of an organisation billing limit.
+
 ## Secrets
 
 Set these as environment variables locally, or as repository Actions secrets in CI. The tests fail with the missing names and never print values.
@@ -50,8 +64,9 @@ Set these as environment variables locally, or as repository Actions secrets in 
 | `STAGING_BASIC_AUTH_USER`, `STAGING_BASIC_AUTH_PASS` | Basic auth on staging.pubky.app (realm `pubky-stag`) |
 | `STAGING_SMS_NUMBER`, `STAGING_SMS_CODE` | SMS sign-up. The known staging test number is `+447123456789`. The code comes from the secret. |
 | `BITKIT_BUILD_TOKEN` | APK workflow only. Classic PAT with `read:packages`, used as the Gradle GitHub Packages password. It is not a checkout token. |
-| `BITKIT_SELLER_SEED` | seller-listing-bitkit. Typed and forwarded when set. signup-sms-bitkit does not need it. |
-| `PROTONVPN_WG_CONFIG` | Full Proton WireGuard config (wg-quick). CI exits through it before any staging traffic. Unset skips seller-listing-bitkit. Never commit it. |
+| `BITKIT_SELLER_SEED` | seller-listing-bitkit and buyer-purchase-bitkit. Typed and forwarded when set. signup-sms-bitkit does not need it. |
+| `BITKIT_BUYER_SEED`, `BLOCKTANK_REGTEST_AUTH` | buyer-purchase-bitkit. Typed and forwarded when set. |
+| `PROTONVPN_WG_CONFIG` | Full Proton WireGuard config (wg-quick). CI exits through it before any staging traffic. Unset skips seller-listing-bitkit and buyer-purchase-bitkit. Never commit it. |
 
 `BITKIT_BUILD_TOKEN` authenticates as GitHub user `catch-21`.
 
@@ -88,7 +103,7 @@ BACKEND=regtest npm run e2e:android -- --mochaOpts.grep signup-sms-bitkit
 ## CI
 
 - `Bitkit regtest APK` (`.github/workflows/bitkit-apk.yml`): nightly `05:00` UTC, `workflow_dispatch`, and pull requests that change the workflow. Gradle uses `BITKIT_BUILD_TOKEN`. The release is created with the workflow token.
-- `E2E Android` (`.github/workflows/e2e-android.yml`): `workflow_dispatch` and pull requests that change the runner. One Pixel 6, API 33 emulator. The default grep is `Bitkit`. The suite may rerun once; the job summary says whether that happened. Each test that ran uploads its own redacted side-by-side video, kept for 5 days: `video-signup-sms-bitkit` (`signup-sms-bitkit.mp4`) and `video-seller-listing-bitkit` (`seller-listing-bitkit.mp4`). The buyer purchase video is uploaded by the branch that contains that test. Raw browser and Android recordings, logs, screenshots, page source, logcat, traces, `timing.json`, and the VPN country notes are uploaded only when the job fails, as `debug-<test>`, also for 5 days. Those files are already redacted.
+- `E2E Android` (`.github/workflows/e2e-android.yml`): `workflow_dispatch` and pull requests that change the runner. One Pixel 6, API 33 emulator. The default grep is `Bitkit`. The suite may rerun once; the job summary says whether that happened. Each test that ran uploads its own redacted side-by-side video, kept for 5 days: `video-signup-sms-bitkit` (`signup-sms-bitkit.mp4`), `video-seller-listing-bitkit` (`seller-listing-bitkit.mp4`), and `video-buyer-purchase-bitkit` (`buyer-purchase-bitkit.mp4`). Raw browser and Android recordings, logs, screenshots, page source, logcat, traces, `timing.json`, and the VPN country notes are uploaded only when the job fails, as `debug-<test>`, also for 5 days. Those files are already redacted.
 
 When the job fails, each `debug-<test>` artefact holds that test's raw redacted recordings plus the shared Chromium trace, Appium screenshot, redacted page source, redacted logcat, `timing.json`, the redaction ledger, and the VPN country notes. Redaction replaces known secret values and does not print them. Secret frames in the recordings are blacked out before upload. If a recording cannot be blacked out, it is deleted and the job fails, naming the test.
 

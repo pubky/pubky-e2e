@@ -41,7 +41,7 @@ async function signedIn(page: Page): Promise<boolean> {
   return false;
 }
 
-async function signUpPubkyWithSms(page: Page, env: J2Env, profileName: string, logPrefix: string): Promise<void> {
+export async function signUpPubkyWithSms(page: Page, env: J2Env, profileName: string, logPrefix: string): Promise<void> {
   console.log(`${logPrefix}: this identity is not registered, signing up with SMS`);
   await startSignUp(page, env.pubkyAppBaseUrl);
   await submitSmsCode(page, env.smsNumber, env.smsCode);
@@ -55,7 +55,12 @@ async function signUpPubkyWithSms(page: Page, env: J2Env, profileName: string, l
 }
 
 /** Signs the open Bitkit wallet into staging, creating the account with SMS when it is new. */
-export async function signInPubkyWithBitkit(page: Page, profileName: string, logPrefix: string): Promise<void> {
+export async function signInPubkyWithBitkit(
+  page: Page,
+  profileName: string,
+  logPrefix: string,
+  options?: { allowSignup?: boolean },
+): Promise<void> {
   const env = requireJ3Env();
   let stopKeepAlive: (() => void) | undefined;
   let registered = false;
@@ -85,7 +90,14 @@ export async function signInPubkyWithBitkit(page: Page, profileName: string, log
         stopKeepAlive = undefined;
       }
     }
-    if (!registered) await signUpPubkyWithSms(page, env, profileName, logPrefix);
+    if (!registered) {
+      if (options?.allowSignup === false) {
+        throw new Error(
+          'Bitkit stayed on Authorizing after the approval was sent. The relay did not confirm the sign-in.',
+        );
+      }
+      await signUpPubkyWithSms(page, env, profileName, logPrefix);
+    }
     if (new URL(page.url()).pathname.includes('/onboarding/profile')) {
       await finishOnboarding(page, profileName, 'Signed up by pubky-e2e');
     }

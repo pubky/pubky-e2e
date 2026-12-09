@@ -54,6 +54,7 @@ jobs:
       STAGING_SMS_NUMBER: ${{ secrets.STAGING_SMS_NUMBER }}
       STAGING_SMS_CODE: ${{ secrets.STAGING_SMS_CODE }}
       BITKIT_SELLER_SEED: ${{ secrets.BITKIT_SELLER_SEED }}
+      BITKIT_BUYER_SEED: ${{ secrets.BITKIT_BUYER_SEED }}
       BLOCKTANK_REGTEST_AUTH: ${{ secrets.BLOCKTANK_REGTEST_AUTH }}
       GH_TOKEN: ${{ github.token }}
     steps:
