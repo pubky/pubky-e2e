@@ -91,6 +91,27 @@ if [ "$github_status" != "200" ]; then
   exit 1
 fi
 
+handshake="$(sudo wg show wg0 latest-handshakes | awk '{print $2; exit}')"
+rx="$(sudo wg show wg0 transfer | awk '{print $2; exit}')"
+tx="$(sudo wg show wg0 transfer | awk '{print $3; exit}')"
+echo "WireGuard handshake unix ${handshake:-none}, received ${rx:-0} bytes, sent ${tx:-0} bytes."
+
+# Azure's resolver is only reachable on the host NIC. Lookups for staging go through the tunnel.
+echo "Pointing DNS at 1.1.1.1."
+if [ -L /etc/resolv.conf ]; then
+  sudo rm -f /etc/resolv.conf
+fi
+printf 'nameserver 1.1.1.1\nnameserver 9.9.9.9\n' | sudo tee /etc/resolv.conf >/dev/null
+
+set +e
+geo_http="$(curl -sS --max-time 25 -o /tmp/geo-country.txt -w '%{http_code}' https://ifconfig.co/country-iso 2>/tmp/geo-err.txt)"
+geo_status=$?
+set -e
+echo "Geolocation curl exit ${geo_status}, HTTP ${geo_http:-none}."
+if [ -s /tmp/geo-err.txt ]; then
+  sed -E 's/[0-9]{1,3}(\.[0-9]{1,3}){3}/[ip]/g' /tmp/geo-err.txt
+fi
+
 npx tsx scripts/check-exit-country.ts
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   echo "enabled=true" >> "$GITHUB_OUTPUT"

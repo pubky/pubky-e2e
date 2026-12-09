@@ -59,6 +59,13 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : 'Exit country check failed.');
+  if (!(error instanceof Error)) {
+    console.error('Exit country check failed.');
+    process.exit(1);
+  }
+  const cause = error.cause;
+  const code = cause && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string' ? cause.code : '';
+  const detail = cause instanceof Error ? cause.message : '';
+  console.error([error.message, code, detail].filter((part) => part.length > 0).join(' '));
   process.exit(1);
 });
