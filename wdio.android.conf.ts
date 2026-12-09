@@ -54,7 +54,7 @@ export const config: WebdriverIO.Config = {
   reporters: ['spec'],
   mochaOpts: {
     ui: 'bdd',
-    timeout: 20 * 60 * 1000,
+    timeout: 30 * 60 * 1000,
   },
   before: () => {
     if (process.env.BACKEND !== 'regtest') {

@@ -6,6 +6,7 @@ import {
   tap,
   typeText,
 } from '@bitkit/helpers/actions';
+import { pressAuthorizeUntilDismissed } from './bitkit-auth';
 
 async function waitForSignupHomeserver(): Promise<void> {
   const homeserver = elementById('PubkySignupHomeserver');
@@ -24,10 +25,10 @@ async function waitForSignupHomeserver(): Promise<void> {
 export async function authoriseSignupInBitkit(link: string, profileName: string): Promise<void> {
   await enterAddressViaScanPrompt(link);
   await waitForSignupHomeserver();
-  await tap('PubkyAuthAuthorize');
+  await pressAuthorizeUntilDismissed();
 
   const username = elementById('CreateProfileUsername');
-  await username.waitForDisplayed({ timeout: 120_000 });
+  await username.waitForDisplayed({ timeout: 90_000 });
   await typeText('CreateProfileUsername', profileName);
   await confirmInputOnKeyboard();
 

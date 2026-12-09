@@ -10,7 +10,7 @@ on:
       grep:
         description: "Mocha grep"
         required: false
-        default: "@j[23]"
+        default: "@j[234]"
         type: string
   pull_request:
     paths:
@@ -31,7 +31,7 @@ permissions:
 jobs:
   e2e-android:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 180
     env:
       PUBKY_APP_BASE_URL: https://staging.pubky.app
       BACKEND: regtest
@@ -171,7 +171,7 @@ jobs:
       - name: Run J2
         id: j2
         continue-on-error: true
-        timeout-minutes: 50
+        timeout-minutes: 60
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -185,12 +185,12 @@ jobs:
             bash scripts/verify-emulator-egress.sh
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
-          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[23]' }}
+          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[234]' }}
 
       - name: Rerun J2 once
         id: j2_retry
         if: steps.j2.outcome == 'failure'
-        timeout-minutes: 50
+        timeout-minutes: 60
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -204,13 +204,13 @@ jobs:
             bash scripts/verify-emulator-egress.sh
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
-          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[23]' }}
+          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[234]' }}
 
       - name: Summarise attempts
         if: always()
         run: |
           {
-            echo "## J2 attempts"
+            echo "## Suite attempts"
             echo "First attempt: ${{ steps.j2.outcome }}"
             if [ "${{ steps.j2.outcome }}" = "success" ]; then
               echo "Rerun: not needed"

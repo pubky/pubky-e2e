@@ -17,8 +17,63 @@ async function swipeUntil(testId: string, timeoutMs: number): Promise<boolean> {
   return target.isDisplayed().catch(() => false);
 }
 
+async function authorizeStillShowing(): Promise<boolean> {
+  return elementById('PubkyAuthAuthorize')
+    .isDisplayed()
+    .catch(() => false);
+}
+
+/**
+ * The signup sheet keeps Authorize in a footer over the navigation bar. A click
+ * can be reported as successful while the sheet stays on Authorize, so Create
+ * Profile never appears. Wait until the button has settled, tap its upper half,
+ * and repeat while the sheet is still there.
+ */
+export async function pressAuthorizeUntilDismissed(): Promise<void> {
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    const button = await elementById('PubkyAuthAuthorize');
+    await button.waitForDisplayed({ timeout: 20_000 });
+    const enabled = await button.getAttribute('enabled');
+    if (enabled === 'false') {
+      console.log('Bitkit Authorize is visible but not enabled yet.');
+      await driver.pause(1_000);
+      continue;
+    }
+    await driver.pause(400);
+    const location = await button.getLocation();
+    const size = await button.getSize();
+    const x = Math.round(location.x + size.width / 2);
+    const y = Math.round(location.y + Math.max(12, size.height * 0.35));
+    await driver.performActions([
+      {
+        type: 'pointer',
+        id: 'finger1',
+        parameters: { pointerType: 'touch' },
+        actions: [
+          { type: 'pointerMove', duration: 0, x, y },
+          { type: 'pointerDown', button: 0 },
+          { type: 'pause', duration: 120 },
+          { type: 'pointerUp', button: 0 },
+        ],
+      },
+    ]);
+    await driver.releaseActions();
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      if (!(await authorizeStillShowing())) return;
+      await driver.pause(250);
+    }
+    console.log(
+      `Bitkit Authorize was still showing after tap ${attempt}. The button sits on the navigation bar, so the tap is repeated.`,
+    );
+  }
+  throw new Error(
+    'Bitkit stayed on the Authorize sheet. The tap reached the button, and the sheet did not move on to Authorizing or Create Profile.',
+  );
+}
+
 async function approveAndDismiss(): Promise<void> {
-  await tap('PubkyAuthAuthorize');
+  await pressAuthorizeUntilDismissed();
   await elementById('PubkyAuthOK').waitForDisplayed({ timeout: 120_000 });
   await tap('PubkyAuthOK');
 }
@@ -37,9 +92,9 @@ export async function authorisePubkyLink(link: string, profileName: string): Pro
     return 'existing';
   }
 
-  await tap('PubkyAuthAuthorize');
+  await pressAuthorizeUntilDismissed();
   const username = elementById('CreateProfileUsername');
-  await username.waitForDisplayed({ timeout: 120_000 });
+  await username.waitForDisplayed({ timeout: 90_000 });
   await typeText('CreateProfileUsername', profileName);
   await confirmInputOnKeyboard();
   const save = elementById('CreateProfileSave');

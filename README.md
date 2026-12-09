@@ -11,7 +11,7 @@ WebdriverIO's Mocha runner owns the process, because the Bitkit helpers use its 
 | J1 | Remove in-browser key generation. pubky-app no longer offers that sign-up path. | Done |
 | J2 | SMS sign-up on staging pubky-app, approved in Bitkit Android | This phase |
 | J3 | A seller restores a Bitkit wallet, signs in, enables receiving, and publishes a listing | This phase |
-| J4 | A second profile buys with Bitkit on regtest | Later |
+| J4 | A second profile buys with Bitkit on regtest | This phase |
 
 Ring on Android and iOS comes after the Bitkit journeys. The old iOS Safari suite is in `legacy/ios-safari/` and is not executed.
 
@@ -35,6 +35,20 @@ Names and posts use `e2e-<run id>`. Accounts are not deleted.
 
 The seller seed is reused, so the sign-in and receiving steps have to accept either a first run or a later one. Cleanup deletes this run's listing and stale `e2e-*` listings older than a day, and a cleanup error does not fail the run.
 
+Bitkit's Authorize button sits in a footer over the navigation bar. A click can be reported as successful while the sheet stays on Authorize, so Create Profile never appears. The test waits until the button has settled, taps its upper half, and repeats while the sheet is still showing.
+
+## J4
+
+1. Restore the seller wallet and publish a digital listing titled `e2e-<run id>-buy` at 1500 sats, using the same shop helpers as J3.
+2. Reinstall Bitkit and restore `BITKIT_BUYER_SEED`. The seed is not logged, and the restore is blacked out of the recording.
+3. If the on-chain balance cannot cover the price and a miner fee, deposit regtest coins with `BLOCKTANK_REGTEST_AUTH` and mine one block.
+4. Sign the buyer in on staging in a fresh browser context. A new account takes the SMS path.
+5. Open the listing, check out with Bitkit, and swipe to pay. Mine one block afterwards.
+6. The buyer orders page and the seller orders page both show the listing as Paid. If the first payment does not, the test pays once more. [pubky/locks#105](https://github.com/pubky/locks/issues/105) describes a second payment when more than one device is involved.
+7. Delete the listing. A cleanup error does not fail the run.
+
+J4 runs after J2 and J3 on the same emulator. It is skipped when the buyer seed, the Blocktank secret, or the Proton config is missing.
+
 Staging holds selling in the EU, the UK, and the US. `GET /shop-embed/api/marketplace/client-region` reports the edge country, and the marketplace service refuses `listing.register` for a blocked seller IP. A client region header does not change that answer. CI brings up `PROTONVPN_WG_CONFIG` (a Proton WireGuard config, Switzerland with Canada as the fallback) before the emulator boots, checks the shop country, and fails immediately when it is blocked. GitHub's own address ranges stay on the runner's original gateway so artefact and release downloads still work. When the secret is unset, the tunnel is skipped and J3 is reported as skipped, so J2 can still pass.
 
 Bitkit sometimes restores savings and then shows "SPENDING BALANCE ERROR" for the Lightning wallet. The test taps Try Again a few times and continues once the wallet home is up. J3 does not send a Lightning payment.
@@ -49,7 +63,7 @@ Set these as environment variables locally, or as repository Actions secrets in 
 | `STAGING_SMS_NUMBER`, `STAGING_SMS_CODE` | SMS sign-up. The known staging test number is `+447123456789`. The code comes from the secret. |
 | `BITKIT_BUILD_TOKEN` | APK workflow only. Classic PAT with `read:packages`, used as the Gradle GitHub Packages password. It is not a checkout token. |
 | `BITKIT_SELLER_SEED`, `BITKIT_BUYER_SEED`, `BLOCKTANK_REGTEST_AUTH` | Phases 2 and 3. Typed and forwarded when set. J2 does not need them. |
-| `PROTONVPN_WG_CONFIG` | Full Proton WireGuard config (wg-quick). CI exits through it before any staging traffic. Unset skips J3. Never commit it. |
+| `PROTONVPN_WG_CONFIG` | Full Proton WireGuard config (wg-quick). CI exits through it before any staging traffic. Unset skips J3 and J4. Never commit it. |
 
 `BITKIT_BUILD_TOKEN` authenticates as GitHub user `catch-21`.
 
