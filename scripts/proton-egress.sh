@@ -121,6 +121,15 @@ if [ -L /etc/resolv.conf ]; then
 fi
 printf 'nameserver 1.1.1.1\nnameserver 9.9.9.9\n' | sudo tee /etc/resolv.conf >/dev/null
 
+for host in ifconfig.co staging.pubky.app; do
+  ip="$(getent ahostsv4 "$host" | awk '{print $1; exit}')"
+  dev="unresolved"
+  if [ -n "$ip" ]; then
+    dev="$(ip route get "$ip" | awk '{for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit }}')"
+  fi
+  echo "${host} routes via ${dev}."
+done
+
 set +e
 geo_http="$(curl -sS --max-time 25 -o /tmp/geo-country.txt -w '%{http_code}' https://ifconfig.co/country-iso 2>/tmp/geo-err.txt)"
 geo_status=$?

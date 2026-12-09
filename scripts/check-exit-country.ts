@@ -44,10 +44,8 @@ async function main(): Promise<void> {
   if (geo) {
     const geoProblem = sellingBlockReason(geo, 'Geolocation');
     if (geoProblem) {
-      console.error(geoProblem);
-      process.exit(1);
-    }
-    if (geo !== shop) {
+      console.error(`${geoProblem} The shop edge is ${shop}, which is what staging uses for the selling hold.`);
+    } else if (geo !== shop) {
       console.error(`Geolocation is ${geo} and the shop edge is ${shop}.`);
     }
   } else {
