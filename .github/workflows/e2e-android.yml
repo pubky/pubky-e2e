@@ -28,6 +28,11 @@ on:
 permissions:
   contents: read
 
+# One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
+concurrency:
+  group: e2e-android-bitkit-seeds
+  cancel-in-progress: false
+
 jobs:
   e2e-android:
     runs-on: ubuntu-latest
