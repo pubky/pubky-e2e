@@ -88,26 +88,45 @@ function drawbox(windows: Window[]): string {
   return `drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='${enable}'`;
 }
 
+function codecArgs(extension: string, keepTimestamps: boolean): string[] {
+  if (extension === '.webm') {
+    return ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '1M'];
+  }
+  // Screen recordings are concatenated chunks. Passthrough keeps their timestamps,
+  // so a black window stays at the same moment and the file keeps its length.
+  const timing = keepTimestamps ? ['-fps_mode', 'passthrough'] : [];
+  return [...timing, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
+}
+
+function transcode(source: string, filter: string, destination: string, keepTimestamps: boolean): boolean {
+  const extension = path.extname(destination).toLowerCase();
+  const result = spawnSync(
+    'ffmpeg',
+    ['-y', '-i', source, '-vf', filter, '-an', ...codecArgs(extension, keepTimestamps), destination],
+    { encoding: 'utf8' },
+  );
+  if (result.status === 0 && fileOk(destination)) return true;
+  const detail = (result.stderr || result.stdout || '').trim().split('\n').slice(-6).join(' ');
+  warn(`ffmpeg could not write ${path.basename(destination)}. ${detail}`);
+  fs.rmSync(destination, { force: true });
+  return false;
+}
+
 function redactFile(source: string, windows: Window[]): boolean {
   const extension = path.extname(source).toLowerCase();
   const temporary = `${source}.redacted${extension}`;
-  const codec =
-    extension === '.webm'
-      ? ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '1M']
-      : ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
   const before = durationSeconds(source);
-  const result = spawnSync(
-    'ffmpeg',
-    ['-y', '-i', source, '-vf', drawbox(windows), '-an', ...codec, temporary],
-    { encoding: 'utf8' },
-  );
-  if (result.status !== 0 || !fileOk(temporary)) {
-    const detail = (result.stderr || result.stdout || '').trim().split('\n').slice(-6).join(' ');
-    warn(`Could not black out ${path.basename(source)}. ${detail}`);
-    fs.rmSync(temporary, { force: true });
-    return false;
+  if (!transcode(source, drawbox(windows), temporary, true)) return false;
+  let after = durationSeconds(temporary);
+  if (before !== undefined && after !== undefined && before - after > 2) {
+    const padded = `${source}.padded${extension}`;
+    const missing = before - after;
+    if (transcode(temporary, `tpad=stop_mode=clone:stop_duration=${missing.toFixed(3)}`, padded, false)) {
+      fs.renameSync(padded, temporary);
+      after = durationSeconds(temporary);
+      console.log(`Padded ${path.basename(source)} by ${missing.toFixed(3)}s so the redacted file keeps its length.`);
+    }
   }
-  const after = durationSeconds(temporary);
   if (before !== undefined && after !== undefined && Math.abs(before - after) > 2) {
     warn(`Redacted ${path.basename(source)} changed duration from ${before} to ${after}.`);
     fs.rmSync(temporary, { force: true });
