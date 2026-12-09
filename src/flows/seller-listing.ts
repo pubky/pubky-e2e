@@ -5,7 +5,7 @@ import { keepAppiumAlive } from '../lib/session';
 import type { StagingBrowser } from '../web/browser';
 import { startSignUp } from '../web/pages/landing';
 import { chooseBitkit, copySignupGrant, finishOnboarding, submitSmsCode, waitForProfileStep } from '../web/pages/onboarding';
-import { copyShopAuthLink, enableShopReceiving, openShopPath, publishListing, shopFrame } from '../web/pages/shop';
+import { copyShopAuthLink, enableShopReceiving, openShopPath, publishListing, saveDigitalDeliveryText, shopFrame } from '../web/pages/shop';
 import { copySignInGrant, openSignIn } from '../web/pages/signin';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -126,6 +126,10 @@ export async function signInSellerAndPublish(
     await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/sell');
     await publishListing(web.page, title);
     await web.page.waitForURL((url) => url.pathname.includes('/marketplace/listing/'), { timeout: 120_000 });
+    if (web.page.url().includes('/edit')) {
+      console.log(`${logPrefix}: save the text buyers receive`);
+      await saveDigitalDeliveryText(web.page, 'Delivered by pubky-e2e.');
+    }
     const listingUrl = publicListingUrl(web.page.url());
     const publishedUrl = new URL(listingUrl);
     const parts = publishedUrl.pathname.split('/').filter(Boolean);

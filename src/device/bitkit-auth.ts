@@ -246,11 +246,22 @@ async function waitForApprovalResult(profileName: string): Promise<'new-signup' 
       if (!authWatch?.recorded) commitAuthDuration(Date.now() - started);
       return kind ?? 'existing';
     }
-    if (webDone) {
-      if ((await textDisplayed('Authorizing')) || (await authorizeStillShowing())) {
-        await dismissPubkySheet();
+    if (webDone && !kind) {
+      const profileVisible = await profile.isDisplayed().catch(() => false);
+      const okVisible = await ok.isDisplayed().catch(() => false);
+      const authorizing = await textDisplayed('Authorizing');
+      const authorize = await authorizeStillShowing();
+      if (!profileVisible && !okVisible && !authorizing && !authorize) {
+        const settled = Date.now() + 8_000;
+        while (Date.now() < settled) {
+          if (await profile.isDisplayed().catch(() => false)) break;
+          if (await ok.isDisplayed().catch(() => false)) break;
+          await driver.pause(400);
+        }
+        if (!(await profile.isDisplayed().catch(() => false)) && !(await ok.isDisplayed().catch(() => false))) {
+          return 'existing';
+        }
       }
-      return kind ?? 'existing';
     }
     if (await authorizeStillShowing()) {
       await pressAuthorizeUntilDismissed();

@@ -201,3 +201,18 @@ export async function publishListing(page: Page, title: string): Promise<void> {
   }
   await publish.click();
 }
+
+/**
+ * A digital listing can be published before buyers are told how they receive it.
+ * The edit page saves that as text, so checkout does not ask for a shipping delivery key.
+ */
+export async function saveDigitalDeliveryText(page: Page, text: string): Promise<void> {
+  const frame = shopFrame(page);
+  const heading = frame.locator('#digital-delivery-editor-heading');
+  await heading.waitFor({ state: 'visible', timeout: 60_000 });
+  await frame.getByRole('radio', { name: /text or a licence key/i }).click();
+  await frame.locator('textarea[name="text"]').fill(text);
+  const save = frame.getByRole('button', { name: /save delivery/i });
+  await save.click();
+  await frame.locator('[data-testid="digital-delivery-current"]').waitFor({ state: 'visible', timeout: 60_000 });
+}
