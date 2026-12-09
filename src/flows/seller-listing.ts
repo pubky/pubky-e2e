@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from 'playwright-core';
-import { authorisePubkyLink } from '../device/bitkit-auth';
+import { authorisePubkyLink, dismissPubkySheet } from '../device/bitkit-auth';
 import { requireJ3Env, type J2Env } from '../lib/env';
 import { keepAppiumAlive } from '../lib/session';
 import type { StagingBrowser } from '../web/browser';
@@ -57,22 +57,28 @@ async function signUpWithSms(page: Page, env: J2Env, profileName: string, logPre
 export async function signInPubkyWithBitkit(page: Page, profileName: string, logPrefix: string): Promise<void> {
   const env = requireJ3Env();
   let stopKeepAlive: (() => void) | undefined;
+  let registered = false;
   try {
-    stopKeepAlive = keepAppiumAlive();
-    await openSignIn(page, env.pubkyAppBaseUrl);
-    const signInLink = await copySignInGrant(page);
-    stopKeepAlive();
-    stopKeepAlive = undefined;
-    let registered = false;
-    try {
-      await authorisePubkyLink(signInLink, profileName);
+    for (let attempt = 1; attempt <= 2 && !registered; attempt += 1) {
       stopKeepAlive = keepAppiumAlive();
-      registered = await signedIn(page);
-    } catch (error) {
-      console.log(
-        `${logPrefix}: sign-in approval did not finish (${error instanceof Error ? error.message : 'unknown error'}).`,
-      );
-      stopKeepAlive = keepAppiumAlive();
+      await openSignIn(page, env.pubkyAppBaseUrl);
+      const signInLink = await copySignInGrant(page);
+      stopKeepAlive();
+      stopKeepAlive = undefined;
+      try {
+        await authorisePubkyLink(signInLink, profileName);
+        stopKeepAlive = keepAppiumAlive();
+        registered = await signedIn(page);
+      } catch (error) {
+        console.log(
+          `${logPrefix}: sign-in attempt ${attempt} did not finish (${error instanceof Error ? error.message : 'unknown error'}).`,
+        );
+        await dismissPubkySheet();
+        stopKeepAlive = keepAppiumAlive();
+      } finally {
+        stopKeepAlive?.();
+        stopKeepAlive = undefined;
+      }
     }
     if (!registered) await signUpWithSms(page, env, profileName, logPrefix);
     if (new URL(page.url()).pathname.includes('/onboarding/profile')) {

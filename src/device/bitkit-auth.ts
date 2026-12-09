@@ -72,29 +72,22 @@ export async function pressAuthorizeUntilDismissed(): Promise<void> {
   );
 }
 
-async function approveAndDismiss(): Promise<void> {
-  await pressAuthorizeUntilDismissed();
-  await elementById('PubkyAuthOK').waitForDisplayed({ timeout: 120_000 });
-  await tap('PubkyAuthOK');
+async function textDisplayed(fragment: string): Promise<boolean> {
+  const element = driver.$(`android=new UiSelector().textContains("${fragment}")`);
+  return element.isDisplayed().catch(() => false);
 }
 
-/**
- * Approves a pubkyauth link already pasted into the scan prompt.
- * A new signup shows the homeserver card and Create Profile. A sign-in, or a
- * signup for a pubky this wallet already holds, stops at Authorize.
- */
-export async function authorisePubkyLink(link: string, profileName: string): Promise<'new-signup' | 'existing'> {
-  await enterAddressViaScanPrompt(link);
-  const sawHomeserver = await swipeUntil('PubkySignupHomeserver', 20_000);
-  if (!sawHomeserver) {
-    await elementById('PubkyAuthAuthorize').waitForDisplayed({ timeout: 30_000 });
-    await approveAndDismiss();
-    return 'existing';
+/** Leaves an approval sheet that is stuck, so a fresh grant can be scanned. */
+export async function dismissPubkySheet(): Promise<void> {
+  if (await elementById('NavigationBack').isDisplayed().catch(() => false)) {
+    await tap('NavigationBack');
+    await driver.pause(800);
   }
+}
 
-  await pressAuthorizeUntilDismissed();
+async function finishNewProfile(profileName: string): Promise<void> {
   const username = elementById('CreateProfileUsername');
-  await username.waitForDisplayed({ timeout: 90_000 });
+  await username.waitForDisplayed({ timeout: 30_000 });
   await typeText('CreateProfileUsername', profileName);
   await confirmInputOnKeyboard();
   const save = elementById('CreateProfileSave');
@@ -109,5 +102,45 @@ export async function authorisePubkyLink(link: string, profileName: string): Pro
   await tap('CreateProfileSave');
   await elementById('PayContactsContinue').waitForDisplayed({ timeout: 90_000 });
   await tap('PayContactsContinue');
-  return 'new-signup';
+}
+
+/**
+ * After Authorize, the sheet either asks for a new profile or shows the
+ * confirmation. An existing identity can sit on "Authorizing…" when the relay
+ * never answers; that is reported instead of waiting out a profile timeout.
+ */
+async function waitForApprovalResult(profileName: string): Promise<'new-signup' | 'existing'> {
+  const profile = elementById('CreateProfileUsername');
+  const ok = elementById('PubkyAuthOK');
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline) {
+    if (await profile.isDisplayed().catch(() => false)) {
+      await finishNewProfile(profileName);
+      return 'new-signup';
+    }
+    if (await ok.isDisplayed().catch(() => false)) {
+      await tap('PubkyAuthOK');
+      return 'existing';
+    }
+    await driver.pause(500);
+  }
+  if (await textDisplayed('Authorizing')) {
+    throw new Error(
+      'Bitkit stayed on Authorizing after the approval was sent. The relay did not confirm the sign-in.',
+    );
+  }
+  throw new Error('Bitkit did not show Create Profile or the approval confirmation after Authorize.');
+}
+
+/**
+ * Approves a pubkyauth link already pasted into the scan prompt.
+ * A new signup shows the homeserver card and Create Profile. A sign-in, or a
+ * signup for a pubky this wallet already holds, stops at Authorize.
+ */
+export async function authorisePubkyLink(link: string, profileName: string): Promise<'new-signup' | 'existing'> {
+  await enterAddressViaScanPrompt(link);
+  await swipeUntil('PubkySignupHomeserver', 12_000);
+  await elementById('PubkyAuthAuthorize').waitForDisplayed({ timeout: 30_000 });
+  await pressAuthorizeUntilDismissed();
+  return waitForApprovalResult(profileName);
 }
