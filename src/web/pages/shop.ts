@@ -1,5 +1,5 @@
 import type { FrameLocator, Page } from 'playwright-core';
-import { copyPubkyAuthLink } from './auth-link';
+import { copyShopAuthLinkFromFrames } from './auth-link';
 
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -18,25 +18,21 @@ export async function openShopPath(page: Page, baseUrl: string, shopPath: string
   return frame;
 }
 
-async function shopDocument(page: Page) {
-  const frame = page.frames().find((item) => item.url().includes('/shop-embed'));
-  if (!frame) throw new Error('The shop iframe did not load.');
-  return frame;
-}
-
 /** Copies a pubkyauth URL from the shop iframe, including a nested Paykit setup frame. */
 export async function copyShopAuthLink(page: Page): Promise<string> {
-  const frames = page.frames().filter((frame) => frame !== page.mainFrame());
-  for (const frame of frames) {
-    const href = await frame
-      .locator('a[href^="pubkyauth:"]')
-      .first()
-      .getAttribute('href')
-      .catch(() => null);
-    if (href?.startsWith('pubkyauth:')) return href;
+  return copyShopAuthLinkFromFrames(page);
+}
+
+async function frameHasApprovalLink(page: Page): Promise<boolean> {
+  for (const frame of page.frames()) {
+    const href = await frame.locator('a[href^="pubkyauth:"]').first().getAttribute('href').catch(() => null);
+    if (href?.startsWith('pubkyauth:')) return true;
+    const button = frame.locator(
+      'button[aria-label="Copy authentication link"], button[aria-label="Copy authorization link"]',
+    );
+    if ((await button.count().catch(() => 0)) > 0) return true;
   }
-  const shop = await shopDocument(page);
-  return copyPubkyAuthLink(page, shop);
+  return false;
 }
 
 async function shopVisibleText(page: Page): Promise<string> {
@@ -102,14 +98,24 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     await selling.click();
     const authorize = frame.getByRole('button', { name: /authorize with bitkit/i });
     if (await authorize.isVisible().catch(() => false)) await authorize.click();
-    const deadline = Date.now() + 25_000;
+    const deadline = Date.now() + 45_000;
+    let openedConnect = false;
     while (Date.now() < deadline) {
       if (bitcoinIsConnected(await shopVisibleText(page))) {
         console.log('Shop Bitcoin method connected after Enable selling.');
         return 'already';
       }
-      const copy = frame.locator('button[aria-label="Copy authorization link"], button[aria-label="Copy authentication link"]');
-      if (await copy.first().isVisible().catch(() => false)) return 'needs-approval';
+      if (openedConnect && (await frameHasApprovalLink(page))) return 'needs-approval';
+      const connectBitkit = frame.locator('[data-testid="get-paid-connect-bitkit"]');
+      if (
+        !openedConnect &&
+        (await connectBitkit.isVisible().catch(() => false)) &&
+        (await connectBitkit.isEnabled().catch(() => false))
+      ) {
+        await connectBitkit.click();
+        openedConnect = true;
+        console.log('Shop asked to connect Bitkit before Bitcoin can be received.');
+      }
       await page.waitForTimeout(500);
     }
     const after = await shopVisibleText(page);
@@ -120,6 +126,7 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
 
   if (await connect.isVisible().catch(() => false)) {
     await connect.click();
+    console.log('Shop asked to connect Bitkit before Bitcoin can be received.');
     const authorize = frame.getByRole('button', { name: /authorize with bitkit/i });
     if (await authorize.isVisible().catch(() => false)) await authorize.click();
     return 'needs-approval';
