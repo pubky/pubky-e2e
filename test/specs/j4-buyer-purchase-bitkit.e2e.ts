@@ -39,7 +39,7 @@ async function payForListing(page: Page, baseUrl: string, listingPath: string, p
       if (!approval) break;
       stopKeepAlive();
       stopKeepAlive = undefined;
-      await authorisePubkyLink(approval, profileName);
+      await authorisePubkyLink(approval, profileName, { page, journey: 'J4 payment' });
       stopKeepAlive = keepAppiumAlive();
     }
     stopKeepAlive();
