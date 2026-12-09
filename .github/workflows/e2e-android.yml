@@ -10,7 +10,7 @@ on:
       grep:
         description: "Mocha grep"
         required: false
-        default: "@j[234]"
+        default: "@j[23]"
         type: string
   pull_request:
     paths:
@@ -47,8 +47,6 @@ jobs:
       STAGING_SMS_NUMBER: ${{ secrets.STAGING_SMS_NUMBER }}
       STAGING_SMS_CODE: ${{ secrets.STAGING_SMS_CODE }}
       BITKIT_SELLER_SEED: ${{ secrets.BITKIT_SELLER_SEED }}
-      BITKIT_BUYER_SEED: ${{ secrets.BITKIT_BUYER_SEED }}
-      BLOCKTANK_REGTEST_AUTH: ${{ secrets.BLOCKTANK_REGTEST_AUTH }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
@@ -186,7 +184,7 @@ jobs:
             bash scripts/hide-android-navigation.sh
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
-          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[234]' }}
+          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[23]' }}
 
       - name: Rerun J2 once
         id: j2_retry
@@ -206,7 +204,7 @@ jobs:
             bash scripts/hide-android-navigation.sh
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
-          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[234]' }}
+          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[23]' }}
 
       - name: Summarise attempts
         if: always()
@@ -234,20 +232,25 @@ jobs:
         if: always()
         run: npm run videos:combine
 
-      - name: Upload artefacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-android-artefacts
-          path: artifacts/**
-          if-no-files-found: ignore
-          retention-days: 7
-
       - name: Upload videos
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-videos-${{ github.run_attempt }}
-          path: artifacts/videos/**
+          path: |
+            artifacts/videos/**/*.mp4
+            artifacts/videos/**/*.webm
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 5
+
+      - name: Upload failure artefacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-android-artefacts
+          path: |
+            artifacts/**
+            !artifacts/**/*.mp4
+            !artifacts/**/*.webm
+          if-no-files-found: ignore
+          retention-days: 5

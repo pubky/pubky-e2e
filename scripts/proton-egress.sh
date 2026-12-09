@@ -18,6 +18,8 @@ if [ -z "${PROTONVPN_WG_CONFIG:-}" ]; then
     echo "## Proton egress" >> "$GITHUB_STEP_SUMMARY"
     echo "PROTONVPN_WG_CONFIG is not set. J3 is skipped." >> "$GITHUB_STEP_SUMMARY"
   fi
+  mkdir -p artifacts/diagnostics
+  printf '%s\n' 'Proton tunnel: skipped because PROTONVPN_WG_CONFIG is unset.' > artifacts/diagnostics/proton.txt
   exit 0
 fi
 
@@ -143,4 +145,6 @@ npx tsx scripts/check-exit-country.ts
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   echo "enabled=true" >> "$GITHUB_OUTPUT"
 fi
+mkdir -p artifacts/diagnostics
+printf '%s\n' "Proton tunnel: up." "GitHub API status after the tunnel: ${github_status}" > artifacts/diagnostics/proton.txt
 echo "Proton tunnel is up."

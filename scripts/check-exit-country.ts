@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { fetchShopCountry, normaliseCountry, sellingBlockReason } from '../src/lib/exit-country';
 
 async function geoCountry(): Promise<string | undefined> {
@@ -27,6 +28,12 @@ async function main(): Promise<void> {
   const geo = await geoCountry();
   console.log(`Shop client-region: ${shop || 'unread'}`);
   console.log(`Geolocation: ${geo ?? 'unread'}`);
+  const diagnostics = path.resolve('artifacts', 'diagnostics');
+  fs.mkdirSync(diagnostics, { recursive: true });
+  fs.writeFileSync(
+    path.join(diagnostics, 'exit-country.txt'),
+    `Shop client-region: ${shop || 'unread'}\nGeolocation: ${geo ?? 'unread'}\n`,
+  );
 
   const summary = process.env.GITHUB_STEP_SUMMARY;
   if (summary) {

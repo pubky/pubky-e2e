@@ -10,7 +10,7 @@ export const J2_SECRET_NAMES = [
   'STAGING_SMS_CODE',
 ] as const;
 
-/** Present for later phases. J2 does not read them. */
+/** J3 reads the seller seed. Buyer seed and Blocktank auth are redacted if set; this phase does not read them. */
 export const LATER_PHASE_SECRET_NAMES = [
   'BITKIT_SELLER_SEED',
   'BITKIT_BUYER_SEED',
@@ -81,28 +81,7 @@ export function requireJ3Env(): J3Env {
   return { ...base, sellerSeed };
 }
 
-export type J4Env = J3Env & {
-  buyerSeed: string;
-};
-
-/** J4 needs the seller journey plus the buyer mnemonic. The mnemonic is never included in errors. */
-export function requireJ4Env(): J4Env {
-  const base = requireJ3Env();
-  const buyerSeed = read('BITKIT_BUYER_SEED');
-  if (!buyerSeed) {
-    throw new Error('Missing required environment variables: BITKIT_BUYER_SEED. No values are printed.');
-  }
-  const words = buyerSeed.split(/\s+/).filter((word) => word.length > 0);
-  if (words.length !== 12 && words.length !== 24) {
-    throw new Error('BITKIT_BUYER_SEED must be a 12 or 24 word mnemonic.');
-  }
-  if (!read('BLOCKTANK_REGTEST_AUTH')) {
-    throw new Error('Missing required environment variables: BLOCKTANK_REGTEST_AUTH. No values are printed.');
-  }
-  return { ...base, buyerSeed };
-}
-
-/** Optional phase 2/3 values. Empty when the secret is unset. */
+/** Optional values. Empty when the secret is unset. J2 and J3 do not read the buyer seed or Blocktank auth. */
 export function laterPhaseSecrets(): {
   bitkitSellerSeed: string;
   bitkitBuyerSeed: string;

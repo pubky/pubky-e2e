@@ -1,7 +1,6 @@
 import path from 'node:path';
 import { restoreWalletFromSeed } from '../../src/device/bitkit-wallet';
 import { deleteListing, deleteStaleListings, signInSellerAndPublish } from '../../src/flows/seller-listing';
-import { blocktankAuthConfigured } from '../../src/lib/blocktank';
 import { requireJ3Env } from '../../src/lib/env';
 import { fetchShopCountry, sellingBlockReason } from '../../src/lib/exit-country';
 import { RUN_ID } from '../../src/lib/run';
@@ -63,7 +62,6 @@ describe('J3 seller listing approved in Bitkit', () => {
     const title = listingTitle();
     cleanup.title = title;
 
-    console.log(`J3: Blocktank auth ${blocktankAuthConfigured() ? 'is set' : 'is unset'} (not used for a listing).`);
     console.log('J3 step 1: restore the seller wallet');
     await restoreWalletFromSeed(env.sellerSeed);
 

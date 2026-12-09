@@ -11,7 +11,6 @@ WebdriverIO's Mocha runner owns the process, because the Bitkit helpers use its 
 | J1 | Remove in-browser key generation. pubky-app no longer offers that sign-up path. | Done |
 | J2 | SMS sign-up on staging pubky-app, approved in Bitkit Android | This phase |
 | J3 | A seller restores a Bitkit wallet, signs in, enables receiving, and publishes a listing | This phase |
-| J4 | A second profile buys with Bitkit on regtest | This phase |
 
 Ring on Android and iOS comes after the Bitkit journeys. The old iOS Safari suite is in `legacy/ios-safari/` and is not executed.
 
@@ -31,25 +30,15 @@ Names and posts use `e2e-<run id>`. Accounts are not deleted.
 1. Reinstall Bitkit and restore `BITKIT_SELLER_SEED` with the vendored `restoreWallet` helper.
 2. Sign in on staging as that identity. A new homeserver account takes the J2 SMS path. An account that already exists uses the `pubkyauth://signin_grant` link.
 3. Open `/shop/marketplace/settings` and approve Bitkit receiving when the shop asks. A wallet already connected is left as it is.
-4. Publish a listing titled `e2e-<run id>-<attempt>` at 1500 sats (Bitcoin entered as whole base units) and open it without the seller session.
+4. Publish a digital listing titled `e2e-<run id>-<attempt>` at 1500 sats (Bitcoin entered as whole base units) and open it without the seller session.
+
+Bitcoin stays on "Needs attention" until Connect Bitkit is used. A listing that ships asks for a delivery key before it can be published, so J3 uses digital delivery.
 
 The seller seed is reused, so the sign-in and receiving steps have to accept either a first run or a later one. Cleanup deletes this run's listing and stale `e2e-*` listings older than a day, and a cleanup error does not fail the run.
 
-Bitkit's Authorize button sits in a footer over the three-button navigation bar. The emulator switches to gestural immersive navigation before the suite, and the test taps the upper half of the button while the sheet is still on Authorize.
+Bitkit's Authorize button sits in a footer over the three-button navigation bar. The emulator switches to gestural immersive navigation before the suite, and the test taps the upper half of the button while the sheet is still on Authorize. That navigation change has not been verified on a device yet: GitHub Actions refused to start the runner because of an organisation billing limit.
 
-## J4
-
-1. Restore the seller wallet and publish a digital listing titled `e2e-<run id>-buy` at 1500 sats, using the same shop helpers as J3.
-2. Reinstall Bitkit and restore `BITKIT_BUYER_SEED`. The seed is not logged, and the restore is blacked out of the recording.
-3. If the on-chain balance cannot cover the price and a miner fee, deposit regtest coins with `BLOCKTANK_REGTEST_AUTH` and mine one block.
-4. Sign the buyer in on staging in a fresh browser context. A new account takes the SMS path.
-5. Open the listing, check out with Bitkit, and swipe to pay. Mine one block afterwards.
-6. The buyer orders page and the seller orders page both show the listing as Paid. If the first payment does not, the test pays once more. [pubky/locks#105](https://github.com/pubky/locks/issues/105) describes a second payment when more than one device is involved.
-7. Delete the listing. A cleanup error does not fail the run.
-
-J4 runs after J2 and J3 on the same emulator. It is skipped when the buyer seed, the Blocktank secret, or the Proton config is missing.
-
-Staging holds selling in the EU, the UK, and the US. `GET /shop-embed/api/marketplace/client-region` reports the edge country, and the marketplace service refuses `listing.register` for a blocked seller IP. A client region header does not change that answer. CI brings up `PROTONVPN_WG_CONFIG` (a Proton WireGuard config, Switzerland with Canada as the fallback) before the emulator boots, checks the shop country, and fails immediately when it is blocked. GitHub's own address ranges stay on the runner's original gateway so artefact and release downloads still work. When the secret is unset, the tunnel is skipped and J3 is reported as skipped, so J2 can still pass.
+Staging holds selling in the EU, the UK, and the US. `GET /shop-embed/api/marketplace/client-region` reports the edge country, and the marketplace service refuses `listing.register` for a blocked seller IP. A client region header does not change that answer. CI brings up `PROTONVPN_WG_CONFIG` (a Proton WireGuard config for a Swiss exit, with Canada as the fallback) before the emulator boots, checks the shop country, and fails immediately when it is blocked. GitHub's own address ranges stay on the runner's original gateway so artefact and release downloads still work. When the secret is unset, the tunnel is skipped and J3 is reported as skipped, so J2 can still pass.
 
 Bitkit sometimes restores savings and then shows "SPENDING BALANCE ERROR" for the Lightning wallet. The test taps Try Again a few times and continues once the wallet home is up. J3 does not send a Lightning payment.
 
@@ -62,8 +51,8 @@ Set these as environment variables locally, or as repository Actions secrets in 
 | `STAGING_BASIC_AUTH_USER`, `STAGING_BASIC_AUTH_PASS` | Basic auth on staging.pubky.app (realm `pubky-stag`) |
 | `STAGING_SMS_NUMBER`, `STAGING_SMS_CODE` | SMS sign-up. The known staging test number is `+447123456789`. The code comes from the secret. |
 | `BITKIT_BUILD_TOKEN` | APK workflow only. Classic PAT with `read:packages`, used as the Gradle GitHub Packages password. It is not a checkout token. |
-| `BITKIT_SELLER_SEED`, `BITKIT_BUYER_SEED`, `BLOCKTANK_REGTEST_AUTH` | Phases 2 and 3. Typed and forwarded when set. J2 does not need them. |
-| `PROTONVPN_WG_CONFIG` | Full Proton WireGuard config (wg-quick). CI exits through it before any staging traffic. Unset skips J3 and J4. Never commit it. |
+| `BITKIT_SELLER_SEED` | J3. Typed and forwarded when set. J2 does not need it. |
+| `PROTONVPN_WG_CONFIG` | Full Proton WireGuard config (wg-quick). CI exits through it before any staging traffic. Unset skips J3. Never commit it. |
 
 `BITKIT_BUILD_TOKEN` authenticates as GitHub user `catch-21`.
 
@@ -100,15 +89,15 @@ BACKEND=regtest npm run e2e:android -- --mochaOpts.grep "@j2"
 ## CI
 
 - `Bitkit regtest APK` (`.github/workflows/bitkit-apk.yml`): nightly `05:00` UTC, `workflow_dispatch`, and pull requests that change the workflow. Gradle uses `BITKIT_BUILD_TOKEN`. The release is created with the workflow token.
-- `E2E Android` (`.github/workflows/e2e-android.yml`): `workflow_dispatch` and pull requests that change the runner. One Pixel 6, API 33 emulator. J2 may rerun once; the job summary says whether that happened. Screenshots and logs are kept for 7 days. Screen recordings are kept for 14 days.
+- `E2E Android` (`.github/workflows/e2e-android.yml`): `workflow_dispatch` and pull requests that change the runner. One Pixel 6, API 33 emulator. The default grep is `@j[23]`. J2 may rerun once; the job summary says whether that happened. Redacted screen recordings are uploaded once, as `e2e-videos-<attempt>`, and kept for 5 days. Logs, screenshots, page source, logcat, traces, `timing.json`, and the VPN country notes are uploaded only when the job fails, as `e2e-android-artefacts`, also for 5 days. That failure bundle does not include the video files.
 
-Failure artefacts are a Chromium screenshot and trace, an Appium screenshot, redacted page source, and redacted logcat. Redaction replaces known secret values and does not print them. The recordings are not redacted, so a video can show the SMS screen.
+When the job fails, the extra artefact is a Chromium screenshot and trace, an Appium screenshot, redacted page source, redacted logcat, `timing.json`, the redaction ledger, and the VPN country notes. Redaction replaces known secret values and does not print them. Secret frames in the recordings are blacked out before upload, and a recording that cannot be blacked out is deleted.
 
 ## Recordings
 
 Every Android run records both screens. Playwright writes `artifacts/videos/<spec>/browser-*.webm` (1280×720) for the Chromium window. Appium's `startRecordingScreen` writes `android-*.mp4` for the emulator. `timing.json` in that folder stores each recording's wall-clock start, in milliseconds since the epoch. `npm run videos:combine` uses those times to delay the later video, then stacks the browser on the left and Bitkit on the right into `combined.mp4`.
 
-On a finished Actions run, open the run page and download the artefact `e2e-videos-<attempt>` (the attempt is 1 unless the job was re-run). The same files are also in `e2e-android-artefacts`. From a checkout with `gh`:
+On a finished Actions run, open the run page and download the artefact `e2e-videos-<attempt>` (the attempt is 1 unless the job was re-run). The videos are not copied into `e2e-android-artefacts`. From a checkout with `gh`:
 
 ```bash
 gh run download <run-id> --repo pubky/pubky-e2e -n e2e-videos-1
