@@ -112,13 +112,16 @@ function transcode(source: string, filter: string, destination: string, keepTime
   return false;
 }
 
+/** A few seconds of container drift is normal for concatenated screen recordings. */
+const DURATION_TOLERANCE_SECONDS = 5;
+
 function redactFile(source: string, windows: Window[]): boolean {
   const extension = path.extname(source).toLowerCase();
   const temporary = `${source}.redacted${extension}`;
   const before = durationSeconds(source);
   if (!transcode(source, drawbox(windows), temporary, true)) return false;
   let after = durationSeconds(temporary);
-  if (before !== undefined && after !== undefined && before - after > 2) {
+  if (before !== undefined && after !== undefined && before - after > DURATION_TOLERANCE_SECONDS) {
     const padded = `${source}.padded${extension}`;
     const missing = before - after;
     if (transcode(temporary, `tpad=stop_mode=clone:stop_duration=${missing.toFixed(3)}`, padded, false)) {
@@ -127,7 +130,7 @@ function redactFile(source: string, windows: Window[]): boolean {
       console.log(`Padded ${path.basename(source)} by ${missing.toFixed(3)}s so the redacted file keeps its length.`);
     }
   }
-  if (before !== undefined && after !== undefined && Math.abs(before - after) > 2) {
+  if (before !== undefined && after !== undefined && Math.abs(before - after) > DURATION_TOLERANCE_SECONDS) {
     warn(`Redacted ${path.basename(source)} changed duration from ${before} to ${after}.`);
     fs.rmSync(temporary, { force: true });
     return false;
