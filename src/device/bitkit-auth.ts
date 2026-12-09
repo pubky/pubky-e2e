@@ -77,12 +77,22 @@ async function textDisplayed(fragment: string): Promise<boolean> {
   return element.isDisplayed().catch(() => false);
 }
 
+async function sheetStillUp(): Promise<boolean> {
+  if (await elementById('PubkyAuthAuthorize').isDisplayed().catch(() => false)) return true;
+  if (await elementById('PubkyAuthOK').isDisplayed().catch(() => false)) return true;
+  return textDisplayed('Authorizing');
+}
+
 /** Leaves an approval sheet that is stuck, so a fresh grant can be scanned. */
 export async function dismissPubkySheet(): Promise<void> {
   if (await elementById('NavigationBack').isDisplayed().catch(() => false)) {
     await tap('NavigationBack');
     await driver.pause(800);
   }
+  if (!(await sheetStillUp())) return;
+  // In-flight approval ignores the sheet's back control. The system back key closes it.
+  await driver.back();
+  await driver.pause(800);
 }
 
 async function finishNewProfile(profileName: string): Promise<void> {

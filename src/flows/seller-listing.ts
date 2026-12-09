@@ -70,10 +70,14 @@ export async function signInPubkyWithBitkit(page: Page, profileName: string, log
         stopKeepAlive = keepAppiumAlive();
         registered = await signedIn(page);
       } catch (error) {
+        const pathName = new URL(page.url()).pathname;
         console.log(
-          `${logPrefix}: sign-in attempt ${attempt} did not finish (${error instanceof Error ? error.message : 'unknown error'}).`,
+          `${logPrefix}: sign-in attempt ${attempt} did not finish (${error instanceof Error ? error.message : 'unknown error'}). Web path ${pathName}.`,
         );
-        await dismissPubkySheet();
+        if (pathName.includes('/home') || pathName.includes('/onboarding') || pathName.includes('/migration')) {
+          registered = await signedIn(page);
+        }
+        if (!registered) await dismissPubkySheet();
         stopKeepAlive = keepAppiumAlive();
       } finally {
         stopKeepAlive?.();
