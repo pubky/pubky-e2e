@@ -12,6 +12,8 @@ export type RecordingTiming = {
   androidStartedAtMs?: number;
   browser?: string;
   android?: string;
+  /** Milliseconds from the Authorize tap to the web signing in, per journey. */
+  authDurationsMs?: Record<string, number[]>;
 };
 
 type Attempt = {
@@ -68,6 +70,18 @@ export function beginRecording(specFile: string): void {
     browser: attempt.browserFile,
     android: attempt.androidFile,
   });
+}
+
+/** Appends one pubky-auth measurement. Slowness is reported later and does not fail the test. */
+export function noteAuthDuration(journey: string, durationMs: number): void {
+  if (!attempt) return;
+  const timing = readTiming(attempt.directory);
+  const durations = timing.authDurationsMs ?? {};
+  const list = durations[journey] ?? [];
+  list.push(durationMs);
+  durations[journey] = list;
+  timing.authDurationsMs = durations;
+  writeTiming(attempt.directory, timing);
 }
 
 export function noteBrowserRecordingStart(startedAtMs: number): void {

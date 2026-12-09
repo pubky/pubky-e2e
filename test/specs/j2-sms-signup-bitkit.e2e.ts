@@ -4,6 +4,7 @@ import { completeOnboarding, getSeed } from '@bitkit/helpers/actions';
 import { readPubkyFromProfileCopy } from '@bitkit/helpers/profile';
 import { reinstallApp } from '@bitkit/helpers/setup';
 import { authoriseSignupInBitkit } from '../../src/device/bitkit-signup';
+import { saveBitkitSetupLogcat } from '../../src/device/bitkit-wallet';
 import { requireJ2Env } from '../../src/lib/env';
 import { RUN_ID } from '../../src/lib/run';
 import { keepAppiumAlive } from '../../src/lib/session';
@@ -24,7 +25,12 @@ describe('J2 SMS sign-up approved in Bitkit', () => {
     try {
       console.log('J2 step 1: reinstall Bitkit and finish wallet onboarding');
       await reinstallApp();
-      await completeOnboarding();
+      try {
+        await completeOnboarding();
+      } catch (error) {
+        saveBitkitSetupLogcat();
+        throw error;
+      }
       if (process.env.SAVE_SEED === '1') {
         const seed = await getSeed();
         const seedFile = path.resolve('artifacts', 'bitkit-seed.txt');
@@ -55,7 +61,7 @@ describe('J2 SMS sign-up approved in Bitkit', () => {
       stopKeepAlive = undefined;
 
       console.log('J2 step 6: approve the grant in Bitkit and save a profile');
-      await authoriseSignupInBitkit(link, profileName);
+      await authoriseSignupInBitkit(link, profileName, web.page);
 
       console.log('J2 step 7: finish pubky-app onboarding through /home');
       stopKeepAlive = keepAppiumAlive();

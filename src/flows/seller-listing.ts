@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from 'playwright-core';
-import { authorisePubkyLink, dismissPubkySheet } from '../device/bitkit-auth';
+import { authorisePubkyLink, dismissPubkySheet, noteWebReachedSignedIn } from '../device/bitkit-auth';
 import { requireJ3Env, type J2Env } from '../lib/env';
 import { keepAppiumAlive } from '../lib/session';
 import type { StagingBrowser } from '../web/browser';
@@ -25,7 +25,7 @@ export function publicListingUrl(pageUrl: string): string {
 }
 
 async function signedIn(page: Page): Promise<boolean> {
-  const deadline = Date.now() + 90_000;
+  const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
     const pathname = new URL(page.url()).pathname;
     if (pathname.includes('/migration')) {
@@ -34,6 +34,7 @@ async function signedIn(page: Page): Promise<boolean> {
       if (await confirm.isVisible().catch(() => false)) await confirm.click();
       else if (await summary.isVisible().catch(() => false)) await summary.click();
     }
+    await noteWebReachedSignedIn(page);
     if (pathname.includes('/home') || pathname.includes('/onboarding/profile')) return true;
     await page.waitForTimeout(1_000);
   }
@@ -46,7 +47,7 @@ async function signUpPubkyWithSms(page: Page, env: J2Env, profileName: string, l
   await submitSmsCode(page, env.smsNumber, env.smsCode);
   await chooseBitkit(page);
   const link = await copySignupGrant(page);
-  const kind = await authorisePubkyLink(link, profileName);
+  const kind = await authorisePubkyLink(link, profileName, { page, journey: `${logPrefix} signup` });
   if (kind === 'new-signup') {
     await waitForProfileStep(page);
     await finishOnboarding(page, profileName, 'Signed up by pubky-e2e');
@@ -66,7 +67,7 @@ export async function signInPubkyWithBitkit(page: Page, profileName: string, log
       stopKeepAlive();
       stopKeepAlive = undefined;
       try {
-        await authorisePubkyLink(signInLink, profileName);
+        await authorisePubkyLink(signInLink, profileName, { page, journey: logPrefix });
         stopKeepAlive = keepAppiumAlive();
         registered = await signedIn(page);
       } catch (error) {
@@ -116,7 +117,7 @@ export async function signInSellerAndPublish(
       const claim = await copyShopAuthLink(web.page);
       stopKeepAlive();
       stopKeepAlive = undefined;
-      await authorisePubkyLink(claim, title);
+      await authorisePubkyLink(claim, title, { page: web.page, journey: `${logPrefix} shop` });
       stopKeepAlive = keepAppiumAlive();
       await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
     }

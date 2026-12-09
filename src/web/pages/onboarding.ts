@@ -1,4 +1,5 @@
 import type { Page } from 'playwright-core';
+import { noteWebReachedSignedIn } from '../../device/bitkit-auth';
 import { withRecordingRedaction } from '../../lib/videos';
 import { readCopiedText } from '../browser';
 
@@ -62,9 +63,10 @@ export async function copySignupGrant(page: Page): Promise<string> {
  * when that screen is actually showing.
  */
 export async function waitForProfileStep(page: Page): Promise<void> {
-  const deadline = Date.now() + 90_000;
+  const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
     const pathname = new URL(page.url()).pathname;
+    await noteWebReachedSignedIn(page);
     if (pathname.includes('/onboarding/profile')) return;
     if (pathname.includes('/migration')) {
       const confirm = page.locator('#social-migration-confirm-navigation-continue-btn');

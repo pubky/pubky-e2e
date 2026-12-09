@@ -237,6 +237,10 @@ jobs:
         if: always()
         run: npm run videos:combine
 
+      - name: Report slow pubky auth
+        if: always()
+        run: npx tsx scripts/report-auth-timing.ts
+
       - name: Upload videos
         if: always()
         uses: actions/upload-artifact@v4
