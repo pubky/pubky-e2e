@@ -48,7 +48,9 @@ curl -fsSL --retry 3 --max-time 30 https://api.github.com/meta -o /tmp/github-me
 ORIG_GW="$orig_gw" ORIG_DEV="$orig_dev" python3 - << 'PY'
 import json, os, subprocess
 meta = json.load(open("/tmp/github-meta.json"))
-keys = ["hooks", "web", "api", "git", "packages", "pages", "importer", "actions", "dependabot", "copilot"]
+# "actions" is the runners' own address space, not GitHub's services. Pinning it
+# sends unrelated Azure traffic, including geolocation sites, out the US NIC.
+keys = ["hooks", "web", "api", "git", "packages", "pages", "importer", "copilot"]
 cidrs = []
 for key in keys:
     values = meta.get(key) or []
@@ -68,6 +70,22 @@ for cidr in seen:
         failed += 1
 print(f"Pinned {len(seen) - failed} GitHub IPv4 ranges via {dev}. {failed} were not added.")
 PY
+
+for host in \
+  github.com \
+  api.github.com \
+  codeload.github.com \
+  objects.githubusercontent.com \
+  release-assets.githubusercontent.com \
+  github-releases.githubusercontent.com \
+  pipelines.actions.githubusercontent.com \
+  results-receiver.actions.githubusercontent.com
+do
+  getent ahostsv4 "$host" 2>/dev/null | awk '{print $1}' | sort -u | while read -r ip; do
+    sudo ip route replace "${ip}/32" via "$orig_gw" dev "$orig_dev" || true
+  done
+done
+echo "Pinned the GitHub host addresses used for releases and artefact uploads."
 
 # Keep new connections on IPv4 so staging sees the Proton exit, not the runner's IPv6 address.
 sudo sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null
