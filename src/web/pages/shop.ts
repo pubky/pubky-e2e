@@ -55,10 +55,11 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
   const frame = shopFrame(page);
   const held = frame.getByText(/selling isn't available/i);
   const connected = frame.getByText('Wallet connected', { exact: false });
+  const connectedBadge = frame.getByText(/^connected$/i);
   const selling = frame.getByRole('button', { name: /enable selling/i });
   const connect = frame.locator('[data-testid="get-paid-connect-bitkit"]');
   const bitcoin = frame.locator('[data-testid="payment-method-status-bitcoin"]');
-  const ready = held.or(connected).or(selling).or(connect).or(bitcoin);
+  const ready = held.or(connected).or(connectedBadge).or(selling).or(connect).or(bitcoin);
   try {
     await ready.first().waitFor({ state: 'visible', timeout: 60_000 });
   } catch {
@@ -76,6 +77,11 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
   }
 
   if (await connected.isVisible().catch(() => false)) return 'already';
+  if (await bitcoin.isVisible().catch(() => false)) {
+    const label = (await bitcoin.innerText().catch(() => '')).toLowerCase();
+    if (label.includes('connected')) return 'already';
+  }
+  if (await connectedBadge.first().isVisible().catch(() => false)) return 'already';
 
   if (await selling.isVisible().catch(() => false)) {
     await selling.click();
@@ -91,7 +97,6 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     return 'needs-approval';
   }
 
-  if (await bitcoin.isVisible().catch(() => false)) return 'already';
   throw new Error('Shop did not offer Bitkit setup and did not show a connected wallet.');
 }
 
