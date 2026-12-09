@@ -107,11 +107,17 @@ describe('J4 buyer purchase approved in Bitkit', () => {
 
     console.log('J4 step 2: restore the buyer wallet');
     await restoreWalletFromSeed(env.buyerSeed);
-    const record = await describePubky(await copyActivePubky());
-    await logPubkyRecord(record, 'J4 buyer');
-    const registeredOnStaging = record.onStagingHomeserver && record.hasProfile;
-    console.log('J4 step 3: fund the buyer when the balance cannot cover the price');
+    console.log('J4 step 3: fund the buyer when the balance is below the purchase');
     await ensureBuyerOnchainBalance(BUYER_MINIMUM_SATS);
+    const copied = await copyActivePubky();
+    let registeredOnStaging = false;
+    let buyerPubky = '';
+    if (copied) {
+      const record = await describePubky(copied);
+      await logPubkyRecord(record, 'J4 buyer');
+      buyerPubky = record.pubky;
+      registeredOnStaging = record.onStagingHomeserver && record.hasProfile;
+    }
 
     console.log('J4 step 4: sign the buyer in, or sign them up when staging has no profile');
     cleanup.buyer = await cleanup.seller.browser.newContext({
@@ -130,7 +136,7 @@ describe('J4 buyer purchase approved in Bitkit', () => {
         const message = error instanceof Error ? error.message : 'unknown error';
         if (message.includes('Authorizing')) {
           console.error(
-            `J4 known failure: buyer pubky ${record.pubky} is on the staging homeserver with a profile, but Bitkit stays on Authorizing and the web stays on /sign-in.`,
+            `J4 known failure: buyer pubky ${buyerPubky} is on the staging homeserver with a profile, but Bitkit stays on Authorizing and the web stays on /sign-in.`,
           );
           this.skip();
           return;

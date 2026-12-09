@@ -1,15 +1,34 @@
-import { getClipboardPlaintext, tap } from '@bitkit/helpers/actions';
+import { elementById, getClipboardPlaintext, tap } from '@bitkit/helpers/actions';
 import { describePubky, type PubkyRecord } from '../lib/pubky-record';
 
-/** Copies the active profile's public key. The seed is not involved. */
-export async function copyActivePubky(): Promise<string> {
+async function leaveProfile(): Promise<void> {
+  if (await elementById('NavigationBack').isDisplayed().catch(() => false)) {
+    await tap('NavigationBack');
+    return;
+  }
+  await driver.back();
+}
+
+/**
+ * Copies the active profile's public key. A fresh wallet has no profile yet.
+ * The seed is not involved.
+ */
+export async function copyActivePubky(): Promise<string | undefined> {
   await tap('HeaderMenu');
   await tap('DrawerProfile');
+  const copy = elementById('ProfileCopy');
+  const visible = await copy.waitForDisplayed({ timeout: 8_000 }).then(() => true).catch(() => false);
+  if (!visible) {
+    console.log('J4 buyer: this wallet has no pubky profile to copy.');
+    await leaveProfile();
+    return undefined;
+  }
   await tap('ProfileCopy');
   const copied = (await getClipboardPlaintext()).trim();
   if (!/^pubky[0-9a-z]{52}$/.test(copied) && !/^[0-9a-z]{52}$/.test(copied)) {
     throw new Error('Profile copy was not a pubky public key.');
   }
+  await leaveProfile();
   return copied.startsWith('pubky') ? copied : `pubky${copied}`;
 }
 
