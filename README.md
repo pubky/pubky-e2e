@@ -35,7 +35,7 @@ Names and posts use `e2e-<run id>`. Accounts are not deleted.
 
 The seller seed is reused, so the sign-in and receiving steps have to accept either a first run or a later one. Cleanup deletes this run's listing and stale `e2e-*` listings older than a day, and a cleanup error does not fail the run.
 
-Bitkit's Authorize button sits in a footer over the navigation bar. A click can be reported as successful while the sheet stays on Authorize, so Create Profile never appears. The test waits until the button has settled, taps its upper half, and repeats while the sheet is still showing.
+Bitkit's Authorize button sits in a footer over the three-button navigation bar. The emulator switches to gestural immersive navigation before the suite, and the test taps the upper half of the button while the sheet is still on Authorize.
 
 ## J4
 

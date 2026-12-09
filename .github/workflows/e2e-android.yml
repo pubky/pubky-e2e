@@ -183,6 +183,7 @@ jobs:
           script: |
             set -euo pipefail
             bash scripts/verify-emulator-egress.sh
+            bash scripts/hide-android-navigation.sh
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[234]' }}
@@ -202,6 +203,7 @@ jobs:
           script: |
             set -euo pipefail
             bash scripts/verify-emulator-egress.sh
+            bash scripts/hide-android-navigation.sh
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[234]' }}

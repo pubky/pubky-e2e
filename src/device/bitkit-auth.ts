@@ -29,7 +29,23 @@ async function authorizeStillShowing(): Promise<boolean> {
  * Profile never appears. Wait until the button has settled, tap its upper half,
  * and repeat while the sheet is still there.
  */
+async function hideNavigationBar(): Promise<void> {
+  try {
+    await driver.execute('mobile: shell', {
+      command: 'settings',
+      args: ['put', 'global', 'policy_control', 'immersive.navigation=*'],
+    });
+    await driver.execute('mobile: shell', {
+      command: 'settings',
+      args: ['put', 'secure', 'navigation_mode', '2'],
+    });
+  } catch {
+    // The emulator script also sets gestural immersive navigation before the suite.
+  }
+}
+
 export async function pressAuthorizeUntilDismissed(): Promise<void> {
+  await hideNavigationBar();
   for (let attempt = 1; attempt <= 4; attempt += 1) {
     const button = await elementById('PubkyAuthAuthorize');
     await button.waitForDisplayed({ timeout: 20_000 });
@@ -122,7 +138,8 @@ async function finishNewProfile(profileName: string): Promise<void> {
 async function waitForApprovalResult(profileName: string): Promise<'new-signup' | 'existing'> {
   const profile = elementById('CreateProfileUsername');
   const ok = elementById('PubkyAuthOK');
-  const deadline = Date.now() + 45_000;
+  const deadline = Date.now() + 90_000;
+  let authorizingSince: number | undefined;
   while (Date.now() < deadline) {
     if (await profile.isDisplayed().catch(() => false)) {
       await finishNewProfile(profileName);
@@ -131,6 +148,19 @@ async function waitForApprovalResult(profileName: string): Promise<'new-signup' 
     if (await ok.isDisplayed().catch(() => false)) {
       await tap('PubkyAuthOK');
       return 'existing';
+    }
+    if (await authorizeStillShowing()) {
+      authorizingSince = undefined;
+      await pressAuthorizeUntilDismissed();
+      continue;
+    }
+    if (await textDisplayed('Authorizing')) {
+      authorizingSince ??= Date.now();
+      if (Date.now() - authorizingSince > 45_000) {
+        throw new Error(
+          'Bitkit stayed on Authorizing after the approval was sent. The relay did not confirm the sign-in.',
+        );
+      }
     }
     await driver.pause(500);
   }

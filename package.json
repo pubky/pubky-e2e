@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
+    "@synonymdev/pubky": "^0.20.0",
     "@types/node": "^22.19.1",
     "@wdio/appium-service": "^9.18.1",
     "@wdio/cli": "^9.18.2",
