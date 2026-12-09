@@ -14,20 +14,27 @@ async function clickIfDisplayed(resourceId: string): Promise<boolean> {
   return true;
 }
 
+async function readOnchainBalance(): Promise<number> {
+  try {
+    const balance = await getTotalBalance();
+    if (!Number.isFinite(balance) || balance < 0) return 0;
+    return balance;
+  } catch {
+    // A fresh seed has no balance row yet. That is 0 sats.
+    return 0;
+  }
+}
+
 /**
  * Tops up on-chain savings when the restored buyer cannot cover the listing and a miner fee.
- * The receive address is not logged.
+ * A fresh seed is 0 sats, so the deposit runs. The receive address is not logged.
  */
 export async function ensureBuyerOnchainBalance(minimumSats: number): Promise<void> {
-  let balance = 0;
-  try {
-    balance = await getTotalBalance();
-  } catch {
-    balance = 0;
-  }
-  console.log(`J4: buyer on-chain balance is ${balance} sats.`);
+  let balance = await readOnchainBalance();
+  console.log(`J4: buyer on-chain balance is ${balance} sats. The purchase needs ${minimumSats} sats.`);
   if (balance >= minimumSats) return;
 
+  console.log('J4: balance is below the purchase. Depositing with Blocktank regtest and mining 1 block.');
   const address = await getReceiveAddress('bitcoin');
   await swipeFullScreen('down');
   const amount = Math.max(minimumSats, 50_000);
