@@ -5,7 +5,8 @@ import path from 'node:path';
 /**
  * Writes a wg-quick config from PROTONVPN_WG_CONFIG.
  * DNS is removed so wg-quick does not need resolvconf on the runner.
- * The IPv6 default route is removed so GitHub's existing IPv6 path can stay put.
+ * IPv6 addresses and the IPv6 default route are removed. The runner disables
+ * IPv6 so staging is reached over the Proton IPv4 exit.
  * The config is never printed.
  */
 const destination = process.argv[2] ?? path.join(os.tmpdir(), 'wg0.conf');
@@ -19,6 +20,21 @@ const lines: string[] = [];
 for (const line of raw.split(/\r?\n/)) {
   const trimmed = line.trim();
   if (/^dns\s*=/i.test(trimmed)) continue;
+  if (/^address\s*=/i.test(trimmed)) {
+    const equals = line.indexOf('=');
+    const key = line.slice(0, equals).trim();
+    const parts = line
+      .slice(equals + 1)
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0 && !part.includes(':'));
+    if (parts.length === 0) {
+      console.error('Address was empty after IPv6 addresses were removed.');
+      process.exit(1);
+    }
+    lines.push(`${key} = ${parts.join(', ')}`);
+    continue;
+  }
   if (/^allowedips\s*=/i.test(trimmed)) {
     const equals = line.indexOf('=');
     const key = line.slice(0, equals).trim();
