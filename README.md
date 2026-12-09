@@ -31,7 +31,7 @@ Names and posts use `e2e-<run id>`. Accounts are not deleted.
 1. Reinstall Bitkit and restore `BITKIT_SELLER_SEED` with the vendored `restoreWallet` helper.
 2. Sign in on staging as that identity. A new homeserver account takes the J2 SMS path. An account that already exists uses the `pubkyauth://signin_grant` link.
 3. Open `/shop/marketplace/settings` and approve Bitkit receiving when the shop asks. A wallet already connected is left as it is.
-4. Publish a listing titled `e2e-<run id>-<attempt>` at 1500 sats (`0.000015` BTC) and open it without the seller session.
+4. Publish a listing titled `e2e-<run id>-<attempt>` at 1500 sats (Bitcoin entered as whole base units) and open it without the seller session.
 
 The seller seed is reused, so the sign-in and receiving steps have to accept either a first run or a later one. Cleanup deletes this run's listing and stale `e2e-*` listings older than a day, and a cleanup error does not fail the run.
 

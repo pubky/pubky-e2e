@@ -128,8 +128,42 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
   throw new Error('Shop did not offer Bitkit setup and did not show a connected wallet.');
 }
 
-/** 1500 sats, authored as BTC with 8 decimal places. */
-export const LISTING_PRICE_BTC = '0.000015';
+/**
+ * 1500 sats. Bitcoin prices are typed as whole base units (one unit is one satoshi),
+ * not as a BTC decimal.
+ */
+export const LISTING_PRICE_SATS = '1500';
+
+async function chooseOption(frame: FrameLocator, trigger: string, option: RegExp | 'first'): Promise<void> {
+  await frame.locator(trigger).click();
+  const choice = option === 'first' ? frame.getByRole('option').first() : frame.getByRole('option', { name: option });
+  await choice.click();
+}
+
+/** Shipping needs a delivery key. Digital delivery does not, so the listing leaves shipping. */
+async function chooseDigitalDelivery(frame: FrameLocator): Promise<void> {
+  const digital = frame.locator('#listing-delivery-digital');
+  const pickup = frame.locator('#listing-delivery-pickup');
+  const ship = frame.locator('#listing-delivery-ship');
+  await digital.waitFor({ state: 'attached', timeout: 30_000 });
+  if (await digital.isEnabled()) {
+    if (!(await digital.isChecked())) await digital.check();
+  } else if (await pickup.isEnabled()) {
+    if (!(await pickup.isChecked())) await pickup.check();
+  } else {
+    throw new Error('Listing cannot leave shipping: digital and pickup delivery are unavailable.');
+  }
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline && !(await ship.isEnabled().catch(() => false))) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  if (await ship.isChecked()) {
+    if (!(await ship.isEnabled())) {
+      throw new Error('Listing still offers shipping, and that option cannot be cleared.');
+    }
+    await ship.uncheck();
+  }
+}
 
 export async function publishListing(page: Page, title: string): Promise<void> {
   const frame = shopFrame(page);
@@ -140,25 +174,23 @@ export async function publishListing(page: Page, title: string): Promise<void> {
     mimeType: 'image/png',
     buffer: ONE_PIXEL_PNG,
   });
+  await chooseOption(frame, '#marketplace-category-level-0', 'first');
+  await frame.locator('#countryCode').fill('CH');
+  await chooseOption(frame, '#currency', /bitcoin/i);
+  await frame.locator('#price').fill(LISTING_PRICE_SATS);
+  await chooseDigitalDelivery(frame);
+  const quantity = frame.locator('[id="variants.0.quantity"]');
+  if (await quantity.isVisible().catch(() => false)) await quantity.fill('1');
 
-  const category = frame.locator('#categoryId');
-  if (await category.isVisible().catch(() => false)) {
-    await category.click();
-    await frame.getByRole('option').first().click();
-  }
-
-  const digital = frame.getByRole('checkbox', { name: /digital/i });
-  if (await digital.isVisible().catch(() => false)) {
-    await digital.check().catch(() => undefined);
-  }
-
-  const price = frame.locator('[name="price"]');
-  await price.fill(LISTING_PRICE_BTC);
   const publish = frame.getByRole('button', { name: /publish listing/i });
-  const blocked = frame.locator('#listing-publish-guard');
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && (await publish.isDisabled())) {
+    await page.waitForTimeout(500);
+  }
   if (await publish.isDisabled()) {
-    const reason = (await blocked.innerText().catch(() => 'Publish stayed disabled.')).replace(/\s+/g, ' ').trim();
-    throw new Error(`Listing publish is blocked: ${reason}`);
+    const review = frame.locator('#listing-section-review');
+    const reason = (await review.innerText().catch(() => 'Publish stayed disabled.')).replace(/\s+/g, ' ').trim();
+    throw new Error(`Listing publish is blocked: ${reason.slice(0, 500)}`);
   }
   await publish.click();
 }
