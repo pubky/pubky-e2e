@@ -60,8 +60,15 @@ async function signUpSeller(web: StagingBrowser, env: ReturnType<typeof requireJ
   }
 }
 
-async function assertPublicListing(web: StagingBrowser, title: string): Promise<void> {
-  const listingUrl = web.page.url();
+/** Publish lands on the edit page for digital delivery. Guests read the public listing. */
+function publicListingUrl(pageUrl: string): string {
+  const url = new URL(pageUrl);
+  url.hash = '';
+  url.pathname = url.pathname.replace(/\/edit\/?$/, '');
+  return url.href;
+}
+
+async function assertPublicListing(web: StagingBrowser, listingUrl: string, title: string): Promise<void> {
   let guest: BrowserContext | undefined;
   try {
     guest = await web.browser.newContext({
@@ -74,7 +81,16 @@ async function assertPublicListing(web: StagingBrowser, title: string): Promise<
     const page = await guest.newPage();
     await page.goto(listingUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     const frame = page.frameLocator('iframe[src*="/shop-embed"]');
-    await frame.getByText(title, { exact: false }).first().waitFor({ state: 'visible', timeout: 90_000 });
+    await frame.locator('body').waitFor({ state: 'visible', timeout: 60_000 });
+    try {
+      await frame.getByText(title, { exact: false }).first().waitFor({ state: 'visible', timeout: 90_000 });
+    } catch (error) {
+      const excerpt = (await frame.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 240);
+      const pathname = new URL(page.url()).pathname;
+      throw new Error(`Public listing ${pathname} did not show the title. Page said: ${excerpt || 'nothing'}`, {
+        cause: error,
+      });
+    }
   } finally {
     await guest?.close();
   }
@@ -209,10 +225,13 @@ describe('J3 seller listing approved in Bitkit', () => {
       await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/sell');
       await publishListing(web.page, title);
       await web.page.waitForURL((url) => url.pathname.includes('/marketplace/listing/'), { timeout: 120_000 });
-      cleanup.listingPath = `${new URL(web.page.url()).pathname}${new URL(web.page.url()).search}`;
-      const parts = new URL(web.page.url()).pathname.split('/').filter(Boolean);
+      const published = publicListingUrl(web.page.url());
+      const publishedUrl = new URL(published);
+      cleanup.listingPath = publishedUrl.pathname;
+      const parts = publishedUrl.pathname.split('/').filter(Boolean);
       cleanup.pubky = parts.at(-2);
-      await assertPublicListing(web, title);
+      console.log(`J3 step 4: published ${publishedUrl.pathname}`);
+      await assertPublicListing(web, published, title);
       console.log('J3 step 4: listing is visible without the seller session');
     } finally {
       stopKeepAlive?.();
