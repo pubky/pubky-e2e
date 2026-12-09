@@ -24,6 +24,7 @@ if [ -z "${PROTONVPN_WG_CONFIG:-}" ]; then
 fi
 
 echo "PROTONVPN_WG_CONFIG is set. Bringing the tunnel up. The config is not printed."
+npx tsx scripts/mask-derived-secrets.ts
 sudo apt-get update
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y wireguard-tools
 

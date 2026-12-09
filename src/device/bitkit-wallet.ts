@@ -1,9 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import logger from '@wdio/logger';
 import { restoreWallet } from '@bitkit/helpers/actions';
-import { redact } from '../lib/env';
+import { readBitkitLogcat, scrubBitkitLog } from './bitkit-log';
 import { withRecordingRedaction } from '../lib/videos';
 
 const SPENDING_BALANCE_RETRIES = 3;
@@ -105,40 +104,8 @@ export function saveBitkitSetupLogcat(): void {
   fs.mkdirSync(directory, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const file = path.join(directory, `${stamp}-to.bitkit.dev.logcat.txt`);
-  let text = '';
-  try {
-    const pid = execFileSync('adb', ['shell', 'pidof', 'to.bitkit.dev'], {
-      encoding: 'utf8',
-      timeout: 15_000,
-    })
-      .trim()
-      .split(/\s+/)
-      .find((value) => value.length > 0);
-    if (pid) {
-      text = execFileSync('adb', ['logcat', '-d', '-t', '4000', '--pid', pid], {
-        encoding: 'utf8',
-        timeout: 30_000,
-        maxBuffer: 8 * 1024 * 1024,
-      });
-      text = `to.bitkit.dev pid ${pid}\n${text}`;
-    }
-  } catch {
-    text = '';
-  }
-  if (!text.trim()) {
-    try {
-      const raw = execFileSync('adb', ['logcat', '-d', '-t', '4000'], {
-        encoding: 'utf8',
-        timeout: 30_000,
-        maxBuffer: 8 * 1024 * 1024,
-      });
-      const lines = raw.split('\n').filter((line) => line.includes('to.bitkit.dev'));
-      text = lines.length > 0 ? lines.join('\n') : 'No to.bitkit.dev logcat lines were captured.\n';
-    } catch {
-      text = 'logcat for to.bitkit.dev could not be read.\n';
-    }
-  }
-  fs.writeFileSync(file, redact(text.endsWith('\n') ? text : `${text}\n`));
+  const text = scrubBitkitLog(readBitkitLogcat());
+  fs.writeFileSync(file, text.endsWith('\n') ? text : `${text}\n`);
   console.log(`Wallet setup timed out. Saved to.bitkit.dev logcat to ${path.basename(file)}.`);
 }
 

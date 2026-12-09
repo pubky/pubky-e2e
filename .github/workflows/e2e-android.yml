@@ -85,6 +85,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Mask derived secret values
+        run: npx tsx scripts/mask-derived-secrets.ts
+
       - name: Check UiAutomator2 driver
         run: |
           set -euo pipefail

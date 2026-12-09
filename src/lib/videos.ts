@@ -14,6 +14,8 @@ export type RecordingTiming = {
   android?: string;
   /** Milliseconds from the Authorize tap to the web signing in, per journey. */
   authDurationsMs?: Record<string, number[]>;
+  /** Redacted Bitkit log lines from each auth window, per journey. */
+  authLogExcerpt?: Record<string, string[][]>;
 };
 
 type Attempt = {
@@ -81,6 +83,18 @@ export function noteAuthDuration(journey: string, durationMs: number): void {
   list.push(durationMs);
   durations[journey] = list;
   timing.authDurationsMs = durations;
+  writeTiming(attempt.directory, timing);
+}
+
+/** Stores a short redacted logcat excerpt next to the auth duration. */
+export function noteAuthLogExcerpt(journey: string, lines: string[]): void {
+  if (!attempt) return;
+  const timing = readTiming(attempt.directory);
+  const excerpts = timing.authLogExcerpt ?? {};
+  const previous = excerpts[journey] ?? [];
+  previous.push(lines);
+  excerpts[journey] = previous;
+  timing.authLogExcerpt = excerpts;
   writeTiming(attempt.directory, timing);
 }
 

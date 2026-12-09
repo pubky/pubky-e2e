@@ -7,6 +7,7 @@ import {
   tap,
   typeText,
 } from '@bitkit/helpers/actions';
+import { clearBitkitLogcat, saveAuthWindowLogcat } from './bitkit-log';
 import { noteAuthDuration } from '../lib/videos';
 
 /** Staging can sit on Authorizing for a minute and still succeed. */
@@ -196,6 +197,7 @@ function rememberAuthorizeTap(): void {
     recorded: false,
     webWasWaiting: webStillWaiting(pathname),
   };
+  clearBitkitLogcat();
 }
 
 function commitAuthDuration(elapsedMs: number): void {
@@ -203,6 +205,7 @@ function commitAuthDuration(elapsedMs: number): void {
   authWatch.recorded = true;
   const journey = authWatch.journey;
   noteAuthDuration(journey, elapsedMs);
+  saveAuthWindowLogcat(journey);
   const seconds = Math.ceil(elapsedMs / 1000);
   console.log(`${journey}: pubky auth took ${seconds}s`);
 }
