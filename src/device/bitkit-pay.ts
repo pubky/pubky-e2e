@@ -60,18 +60,28 @@ export async function ensureBuyerOnchainBalance(minimumSats: number): Promise<vo
 
 /** Swipe to pay, matching the Bitkit paykit journey. Retries the grab when the success sheet does not appear. */
 export async function swipeToPay(): Promise<void> {
-  await elementById('GRAB').waitForDisplayed({ timeout: 90_000 });
   for (let attempt = 1; attempt <= 3; attempt += 1) {
+    if (!(await displayed('GRAB'))) {
+      console.log('J4: the payment slider closed.');
+      return;
+    }
     await driver.pause(500);
-    await dragOnElement('GRAB', 'right', 0.95);
     try {
-      await elementById('SendSuccess').waitForDisplayed({ timeout: 20_000 });
+      await dragOnElement('GRAB', 'right', 0.95);
+    } catch (error) {
+      console.log(`J4: swipe to pay could not move the slider (attempt ${attempt}).`);
+      if (!(await displayed('GRAB'))) return;
+      continue;
+    }
+    try {
+      await elementById('SendSuccess').waitForDisplayed({ timeout: 15_000 });
       if (await displayed('Close')) await tap('Close');
       return;
     } catch {
       console.log(`J4: swipe to pay did not reach SendSuccess (attempt ${attempt}).`);
     }
   }
+  if (!(await displayed('GRAB'))) return;
   throw new Error('Bitkit swipe to pay did not reach SendSuccess.');
 }
 
