@@ -278,8 +278,13 @@ const REDACTION_PAD_AFTER_MS = 3_000;
 function recordingStartedAt(surface: 'browser' | 'android'): number | undefined {
   if (!attempt) return undefined;
   const timing = readTiming(attempt.directory);
-  const value = surface === 'browser' ? timing.browserStartedAtMs : timing.androidStartedAtMs;
-  return typeof value === 'number' ? value : undefined;
+  if (surface === 'android') {
+    return typeof timing.androidStartedAtMs === 'number' ? timing.androidStartedAtMs : undefined;
+  }
+  // Each profile has its own file. A cut must be measured from that file, not the first one.
+  const segmentStart = timing.browserSegments?.at(-1)?.startedAtMs;
+  if (typeof segmentStart === 'number') return segmentStart;
+  return typeof timing.browserStartedAtMs === 'number' ? timing.browserStartedAtMs : undefined;
 }
 
 function browserFileForRedaction(): string {

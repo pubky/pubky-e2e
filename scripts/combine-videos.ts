@@ -164,7 +164,7 @@ function composeBrowser(directory: string, segments: Segment[], androidStartedAt
     if (gap > 0.4) card(gap, segment.label);
     const label = `s${index}`;
     const caption = font
-      ? `,drawtext=fontfile='${font.replace(/:/g, '\\:')}':text='${segment.label.replace(/[\\':]/g, ' ')}':x=16:y=16:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.45:boxborderw=8`
+      ? `,drawtext=fontfile='${font.replace(/:/g, '\\:')}':text='${segment.label.replace(/[\\':]/g, ' ')}':x=16:y=h-th-16:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.45:boxborderw=8`
       : '';
     chains.push(`[${inputIndex}:v]fps=30,scale=960:540,setsar=1,format=yuv420p${caption}[${label}]`);
     pieces.push(`[${label}]`);
