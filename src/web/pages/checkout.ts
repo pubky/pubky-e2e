@@ -11,31 +11,56 @@ function shopShows(page: Page, fragment: string): boolean {
   return page.frames().some((frame) => frame.url().includes(fragment));
 }
 
+const AUTH_LINK = /^pubkyauth:\/\//;
+
+/** An enabled copy control, or the link already in the frame. A disabled QR is not clicked. */
+async function readShopAuthLink(page: Page): Promise<string | undefined> {
+  for (const frame of page.frames()) {
+    const html = await frame.content().catch(() => '');
+    const embedded = html.match(/pubkyauth:\/\/[^"'\\\s<>]+/);
+    if (embedded && AUTH_LINK.test(embedded[0])) return embedded[0];
+    const copy = frame.locator(
+      'button[aria-label="Copy authorization link"], button[aria-label="Copy authentication link"], button:has-text("Copy link")',
+    );
+    const count = await copy.count().catch(() => 0);
+    for (let index = 0; index < count; index += 1) {
+      const button = copy.nth(index);
+      if (!(await button.isVisible().catch(() => false))) continue;
+      if (!(await button.isEnabled().catch(() => false))) continue;
+      await frame.evaluate('window.__copied = ""').catch(() => undefined);
+      await button.click();
+      const copied: unknown = await frame.evaluate('window.__copied || ""').catch(() => '');
+      if (typeof copied === 'string' && AUTH_LINK.test(copied.trim())) return copied.trim();
+    }
+  }
+  return undefined;
+}
+
 /** Buy opens an approval dialog when the shop has no purchase session yet. */
 async function shopPurchaseApproval(page: Page): Promise<string | undefined> {
   const started = Date.now();
-  const deadline = started + 20_000;
+  let deadline = started + 12_000;
   let choseBitkit = false;
-  let sawDialog = false;
   while (Date.now() < deadline) {
     if (shopShows(page, '/marketplace/checkout') || shopShows(page, '/marketplace/cart')) return undefined;
     const cartCheckout = shopFrame(page).getByTestId('marketplace-cart-checkout');
     if (await cartCheckout.isVisible().catch(() => false)) return undefined;
     for (const frame of page.frames()) {
       const text = await frame.locator('body').innerText().catch(() => '');
-      if (/enable purchases|approve purchases|waiting for approval/i.test(text)) sawDialog = true;
+      if (/enable purchases|approve purchases|waiting for approval|copy link/i.test(text)) {
+        deadline = Math.max(deadline, started + 45_000);
+      }
       const bitkit = frame.getByRole('button', { name: /^bitkit$/i });
       if (!choseBitkit && (await bitkit.isVisible().catch(() => false))) {
         await bitkit.click();
         choseBitkit = true;
-        sawDialog = true;
+        deadline = Math.max(deadline, started + 45_000);
+        await page.waitForTimeout(500);
       }
-      const copy = frame.locator(
-        'button[aria-label="Copy authorization link"], button[aria-label="Copy authentication link"]',
-      );
-      if ((await copy.count().catch(() => 0)) > 0) return copyShopAuthLink(page);
     }
-    if (!sawDialog && Date.now() - started > 8_000) return undefined;
+    const link = await readShopAuthLink(page);
+    if (link) return link;
+    if (deadline === started + 12_000 && Date.now() - started > 8_000) return undefined;
     await page.waitForTimeout(500);
   }
   return undefined;
