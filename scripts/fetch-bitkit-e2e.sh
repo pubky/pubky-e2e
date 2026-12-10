@@ -16,6 +16,7 @@ if [[ -d "$DEST/.git" ]]; then
   current="$(git -C "$DEST" rev-parse HEAD)"
   if [[ "$current" == "$SHA" ]]; then
     echo "bitkit-e2e-tests already at $SHA"
+    node "$ROOT/scripts/patch-bitkit-restore.mjs"
     exit 0
   fi
   echo "Replacing bitkit-e2e-tests ($current -> $SHA)"
@@ -35,3 +36,4 @@ if [[ "$actual" != "$SHA" ]]; then
 fi
 
 echo "Checked out bitkit-e2e-tests $SHA"
+node "$ROOT/scripts/patch-bitkit-restore.mjs"

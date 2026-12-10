@@ -246,6 +246,16 @@ jobs:
         if: always()
         run: npx tsx scripts/report-auth-timing.ts
 
+
+      - name: Upload restore notes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-restore-${{ github.run_attempt }}
+          path: artifacts/restore/**
+          if-no-files-found: ignore
+          retention-days: 5
+
       - name: Upload videos
         if: always()
         uses: actions/upload-artifact@v4

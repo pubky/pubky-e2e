@@ -46,6 +46,7 @@ export const config: WebdriverIO.Config = {
       {
         args: {
           port: appiumPort,
+          allowInsecure: 'adb_shell',
         },
       },
     ],
@@ -55,6 +56,9 @@ export const config: WebdriverIO.Config = {
   mochaOpts: {
     ui: 'bdd',
     timeout: 30 * 60 * 1000,
+  },
+  onPrepare: () => {
+    execFileSync('node', ['scripts/patch-bitkit-restore.mjs'], { stdio: 'inherit' });
   },
   before: () => {
     if (process.env.BACKEND !== 'regtest') {
@@ -93,9 +97,10 @@ export const config: WebdriverIO.Config = {
       );
     }
     try {
-      const log = execFileSync('adb', ['logcat', '-d', '-t', '2000'], {
+      const log = execFileSync('adb', ['logcat', '-d', '-t', '400'], {
         encoding: 'utf8',
         timeout: 30_000,
+        maxBuffer: 4 * 1024 * 1024,
       });
       fs.writeFileSync(path.join(directory, `${stamp}.logcat.txt`), redact(log));
     } catch (logError) {

@@ -1,112 +1,141 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import logger from '@wdio/logger';
-import { restoreWallet } from '@bitkit/helpers/actions';
-import { readBitkitLogcat, scrubBitkitLog } from './bitkit-log';
+import { elementById, restoreWallet, swipeFullScreen } from '@bitkit/helpers/actions';
+import { clearBitkitLogcat, readBitkitLogcat, scrubBitkitLog } from './bitkit-log';
 import { withRecordingRedaction } from '../lib/videos';
 
-const SPENDING_BALANCE_RETRIES = 3;
+/** Buttons that close a sheet covering the restored home. One click, then re-check. */
+const SHEET_CLICKS = [
+  'ReceivedTransactionButton',
+  'TryAgainButton',
+  'GetStartedButton',
+  'UsdtIntroDecline',
+  'BackupIntroViewCancel',
+  'HighBalanceSheetContinue',
+  'BackgroundPaymentsIntro-later',
+  'MoveToSparkIntroLater',
+  'UpdateSpendingBalanceLater',
+  'UpdateSpendingBalanceDismiss',
+  'SpendingBalanceUpdatedOk',
+] as const;
 
-async function displayed(resourceId: string): Promise<boolean> {
+/** Sheets the Bitkit helpers close with a downward swipe. */
+const SHEET_SWIPES = ['QuickpayIntro-button', 'BackupIntroViewDescription'] as const;
+
+const RESTORE_LOG =
+  /vss|ldk|electrum|electrs|spark|breez|firebase|spending balance|channel|restore|GetStarted|MoveToSpark/i;
+
+function sourceHas(xml: string, id: string): boolean {
+  return xml.includes(`resource-id="${id}"`) || xml.includes(`content-desc="${id}"`);
+}
+
+async function pageSource(): Promise<string> {
   try {
-    const element = await driver.$(`android=new UiSelector().resourceId("${resourceId}")`);
-    return await element.isDisplayed();
+    return await driver.getPageSource();
+  } catch {
+    return '';
+  }
+}
+
+async function shown(id: string): Promise<boolean> {
+  try {
+    return await elementById(id).isDisplayed();
   } catch {
     return false;
   }
 }
 
-async function clickIfDisplayed(resourceId: string): Promise<boolean> {
-  if (!(await displayed(resourceId))) return false;
-  const element = await driver.$(`android=new UiSelector().resourceId("${resourceId}")`);
-  await element.click();
-  return true;
-}
-
 /**
- * Bitkit can restore on-chain savings and then fail the Lightning wallet.
- * J3 does not spend, so Try Again is enough when the savings wallet comes back.
+ * Closes one sheet that is covering the wallet, then returns its id.
+ * The page source narrows the candidates. A control is only tapped when it is actually displayed.
  */
-function watchSpendingBalanceError(): () => number {
-  let retries = 0;
-  let busy = false;
-  let stopped = false;
-  const timer = setInterval(() => {
-    if (stopped || busy || retries >= SPENDING_BALANCE_RETRIES) return;
-    busy = true;
-    void (async () => {
-      try {
-        if (!(await displayed('TryAgainButton'))) return;
-        retries += 1;
-        console.log(
-          `Bitkit spending balance error. Try Again ${retries} of ${SPENDING_BALANCE_RETRIES}. Lightning is not required.`,
-        );
-        await clickIfDisplayed('TryAgainButton');
-        await driver.pause(2_000);
-      } catch {
-        // The setup screen is still up, or Appium was in the middle of another command.
-      } finally {
-        busy = false;
-      }
-    })();
-  }, 2_000);
-  return () => {
-    stopped = true;
-    clearInterval(timer);
-    return retries;
-  };
+export async function dismissOneBlockingSheet(): Promise<string | undefined> {
+  return dismissFromSource(await pageSource());
 }
 
-async function walletHomeVisible(): Promise<boolean> {
-  return (await displayed('TotalBalance-primary')) || (await displayed('Send'));
+async function homeShown(): Promise<boolean> {
+  return (await shown('TotalBalance-primary')) || (await shown('Send'));
 }
 
-/** Finishes a restore that reached the wallet after the helper gave up on Get Started. */
-async function continuePastSpendingBalanceError(): Promise<boolean> {
-  for (let attempt = 0; attempt < SPENDING_BALANCE_RETRIES; attempt += 1) {
-    if (!(await displayed('TryAgainButton'))) break;
-    console.log(
-      `Bitkit spending balance error is still up. Try Again ${attempt + 1} of ${SPENDING_BALANCE_RETRIES}.`,
-    );
-    await clickIfDisplayed('TryAgainButton');
-    await driver.pause(5_000);
-  }
-  if (await displayed('GetStartedButton')) {
-    await clickIfDisplayed('GetStartedButton');
-    await driver.pause(1_000);
-  }
-  if (await displayed('UsdtIntroDecline')) {
-    await clickIfDisplayed('UsdtIntroDecline');
-    await driver.pause(1_000);
-  }
-  for (const resourceId of [
-    'MoveToSparkIntroLater',
-    'UpdateSpendingBalanceLater',
-    'UpdateSpendingBalanceDismiss',
-    'SpendingBalanceUpdatedOk',
-  ]) {
-    if (await clickIfDisplayed(resourceId)) await driver.pause(1_000);
-  }
-  const deadline = Date.now() + 45_000;
+/** Polls until the balance is visible, dismissing whatever sheet is in front. */
+export async function revealWalletHome(timeoutMs = 20_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await walletHomeVisible()) return true;
-    await driver.pause(1_000);
+    if (await homeShown()) return true;
+    const dismissed = await dismissFromSource(await pageSource());
+    if (!dismissed) await driver.pause(400);
   }
-  return false;
+  return homeShown();
+}
+
+async function dismissFromSource(xml: string): Promise<string | undefined> {
+  for (const id of SHEET_CLICKS) {
+    if (!sourceHas(xml, id) || !(await shown(id))) continue;
+    await elementById(id).click();
+    console.log(`Bitkit sheet dismissed: ${id}`);
+    return id;
+  }
+  for (const id of SHEET_SWIPES) {
+    if (!sourceHas(xml, id) || !(await shown(id))) continue;
+    await swipeFullScreen('down');
+    console.log(`Bitkit sheet swiped away: ${id}`);
+    return id;
+  }
+  return undefined;
+}
+
+function listedIds(xml: string): string[] {
+  const found = new Set<string>();
+  for (const match of xml.matchAll(/(?:resource-id|content-desc)="([^"]+)"/g)) {
+    const raw = match[1] ?? '';
+    const id = raw.includes('/') ? (raw.split('/').pop() ?? raw) : raw;
+    if (!id || id.startsWith('android:') || id.length > 80) continue;
+    if (/seed|mnemonic|word|priv/i.test(id)) continue;
+    found.add(id);
+  }
+  return [...found].slice(0, 30);
+}
+
+async function visibleControls(): Promise<string[]> {
+  return listedIds(await pageSource());
 }
 
 /**
  * Writes the to.bitkit.dev process logcat when wallet setup times out.
  * The process filter keeps LDK lines from that app. Secret values are redacted.
  */
-export function saveBitkitSetupLogcat(): void {
-  const directory = path.resolve('artifacts', 'device');
+function restoreExcerpt(text: string): string[] {
+  return scrubBitkitLog(text)
+    .split('\n')
+    .map((line) => line.replace(/\s+/g, ' ').trim().slice(0, 220))
+    .filter((line) => line.length > 0 && RESTORE_LOG.test(line))
+    .filter((line) => !/privatekey|mnemonic|pubkyauth|authorization/i.test(line))
+    .filter((line) => !/[A-Za-z0-9+/=]{40,}/.test(line))
+    .slice(0, 40);
+}
+
+/** Writes a small restore note on every attempt, including when a later retry passes. */
+export function saveRestoreNote(label: string, visible: string[]): void {
+  const directory = path.resolve('artifacts', 'restore');
   fs.mkdirSync(directory, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const file = path.join(directory, `${stamp}-to.bitkit.dev.logcat.txt`);
-  const text = scrubBitkitLog(readBitkitLogcat());
-  fs.writeFileSync(file, text.endsWith('\n') ? text : `${text}\n`);
-  console.log(`Wallet setup timed out. Saved to.bitkit.dev logcat to ${path.basename(file)}.`);
+  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'restore';
+  const excerpt = restoreExcerpt(readBitkitLogcat());
+  const body = [
+    `label: ${label}`,
+    `visible: ${visible.join(', ') || 'none of the known controls'}`,
+    '',
+    ...excerpt,
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(directory, `${stamp}-${slug}.txt`), body);
+  console.log(`Restore note ${slug}: visible ${visible.join(', ') || 'none'}. Log lines ${excerpt.length}.`);
+  for (const line of excerpt.slice(0, 8)) console.log(line);
+}
+
+export function saveBitkitSetupLogcat(): void {
+  saveRestoreNote('setup-timeout', []);
 }
 
 /**
@@ -118,20 +147,22 @@ export async function restoreWalletFromSeed(seed: string): Promise<void> {
   await withRecordingRedaction('android', async () => {
     logger.setLevel('webdriver', 'silent');
     logger.setMaskingPatterns(seed);
-    const stopWatch = watchSpendingBalanceError();
+    clearBitkitLogcat();
     try {
       await restoreWallet(seed, { reinstall: true });
     } catch (error) {
-      stopWatch();
-      if (await continuePastSpendingBalanceError()) {
-        console.log('Bitkit reached the wallet after the spending balance error. Continuing.');
+      const revealed = await revealWalletHome();
+      const visible = await visibleControls();
+      saveRestoreNote(revealed ? 'restore-recovered' : 'restore-timeout', visible);
+      if (revealed) {
+        console.log('Bitkit home was behind a sheet. Continuing.');
         return;
       }
-      saveBitkitSetupLogcat();
       throw error;
     } finally {
-      stopWatch();
       logger.setLevel('webdriver', 'info');
     }
+    const visible = await visibleControls();
+    saveRestoreNote('restore-ok', visible);
   });
 }
