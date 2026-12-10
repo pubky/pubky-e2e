@@ -1,6 +1,7 @@
 import { dragOnElement, elementById, getReceiveAddress, getTotalBalance, swipeFullScreen, tap } from '@bitkit/helpers/actions';
 import { depositRegtestCoins, mineRegtestBlocks } from '../lib/blocktank';
 import { pressAuthorizeUntilDismissed } from './bitkit-auth';
+import { dismissOneBlockingSheet } from './bitkit-wallet';
 
 async function displayed(resourceId: string): Promise<boolean> {
   return elementById(resourceId)
@@ -74,14 +75,47 @@ export async function swipeToPay(): Promise<void> {
   throw new Error('Bitkit swipe to pay did not reach SendSuccess.');
 }
 
+async function grabReady(): Promise<boolean> {
+  if (!(await displayed('GRAB'))) return false;
+  return elementById('GRAB')
+    .isEnabled()
+    .catch(() => false);
+}
+
+/**
+ * The payment sometimes stays in the bell instead of opening the confirmation sheet.
+ * Open that list and start the newest request when one is waiting.
+ */
+async function openPaymentRequestFromBell(): Promise<void> {
+  if (await displayed('GRAB') || await displayed('PaymentRequestConfirm') || await displayed('PaymentRequestsSheet')) {
+    return;
+  }
+  if (!(await displayed('PaymentRequestsBell'))) return;
+  await tap('PaymentRequestsBell');
+  const pay = await driver.$('android=new UiSelector().resourceIdMatches("PaymentRequestPay-.*")');
+  if (await pay.isDisplayed().catch(() => false)) {
+    console.log('J4: paying the request listed under the bell.');
+    await pay.click();
+    return;
+  }
+  const row = await driver.$('android=new UiSelector().resourceIdMatches("PaymentRequestRow-.*")');
+  if (await row.isDisplayed().catch(() => false)) {
+    console.log('J4: opening the request listed under the bell.');
+    await row.click();
+    return;
+  }
+  await swipeFullScreen('down');
+}
+
 /**
  * Completes whatever Bitkit showed for the checkout: a pushed payment sheet, or the grab slider.
  * Returns when the payment has left Bitkit's confirmation slider.
  */
 export async function completeBitkitPayment(): Promise<void> {
   const deadline = Date.now() + 90_000;
+  let nextBellCheck = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    if (await displayed('GRAB')) {
+    if (await grabReady()) {
       await swipeToPay();
       return;
     }
@@ -92,7 +126,13 @@ export async function completeBitkitPayment(): Promise<void> {
     if (await displayed('PubkyAuthAuthorize')) {
       await pressAuthorizeUntilDismissed();
     }
-    await driver.pause(1_000);
+    const sheet = await dismissOneBlockingSheet();
+    if (sheet) console.log(`J4: a sheet was covering the payment: ${sheet}`);
+    if (Date.now() >= nextBellCheck) {
+      await openPaymentRequestFromBell();
+      nextBellCheck = Date.now() + 15_000;
+    }
+    await driver.pause(500);
   }
   throw new Error('Bitkit did not show a payment slider or an Authorize sheet for the checkout.');
 }
