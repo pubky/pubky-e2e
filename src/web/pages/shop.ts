@@ -105,7 +105,17 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
         console.log('Shop Bitcoin method connected after Enable selling.');
         return 'already';
       }
-      if (openedConnect && (await frameHasApprovalLink(page))) return 'needs-approval';
+      if (await frameHasApprovalLink(page)) return 'needs-approval';
+      const connectByName = frame.getByRole('button', { name: /^(connect|reconnect) bitkit$|^try again$/i });
+      if (
+        !openedConnect &&
+        (await connectByName.isVisible().catch(() => false)) &&
+        (await connectByName.isEnabled().catch(() => false))
+      ) {
+        await connectByName.click();
+        openedConnect = true;
+        console.log('Shop asked to connect Bitkit before Bitcoin can be received.');
+      }
       const connectBitkit = frame.locator('[data-testid="get-paid-connect-bitkit"]');
       if (
         !openedConnect &&
@@ -120,8 +130,9 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     }
     const after = await shopVisibleText(page);
     if (bitcoinIsConnected(after)) return 'already';
+    if (await frameHasApprovalLink(page)) return 'needs-approval';
     console.log(`Shop settings after Enable selling: ${after.slice(0, 300)}`);
-    return 'needs-approval';
+    throw new Error('Shop did not connect Bitcoin and did not show a Bitkit approval link.');
   }
 
   if (await connect.isVisible().catch(() => false)) {

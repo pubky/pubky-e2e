@@ -82,38 +82,44 @@ async function grabReady(): Promise<boolean> {
     .catch(() => false);
 }
 
+async function clickSelector(selector: string): Promise<boolean> {
+  const element = await driver.$(selector);
+  if (!(await element.isDisplayed().catch(() => false))) return false;
+  await element.click();
+  return true;
+}
+
 /**
- * The payment sometimes stays in the bell instead of opening the confirmation sheet.
- * Open that list and start the newest request when one is waiting.
+ * The shop payment often waits in the bell instead of opening the slider.
+ * Pay on the list opens the details screen. Pay there opens the slider.
+ * Returns true when a Pay control was tapped.
  */
-async function openPaymentRequestFromBell(): Promise<void> {
-  if (await displayed('GRAB') || await displayed('PaymentRequestConfirm') || await displayed('PaymentRequestsSheet')) {
-    return;
+async function advancePaymentRequest(): Promise<boolean> {
+  if (await displayed('GRAB') || await displayed('PaymentRequestConfirm')) return false;
+  if (await clickSelector('android=new UiSelector().resourceId("PaymentRequestDetailsPay")')) {
+    console.log('J4: paying from the request details.');
+    return true;
   }
-  if (!(await displayed('PaymentRequestsBell'))) return;
-  await tap('PaymentRequestsBell');
-  const pay = await driver.$('android=new UiSelector().resourceIdMatches("PaymentRequestPay-.*")');
-  if (await pay.isDisplayed().catch(() => false)) {
+  const payListed = await clickSelector('android=new UiSelector().resourceIdMatches("PaymentRequestPay-.*")');
+  if (payListed) {
     console.log('J4: paying the request listed under the bell.');
-    await pay.click();
-    return;
+    return true;
   }
-  const row = await driver.$('android=new UiSelector().resourceIdMatches("PaymentRequestRow-.*")');
-  if (await row.isDisplayed().catch(() => false)) {
-    console.log('J4: opening the request listed under the bell.');
-    await row.click();
-    return;
+  if (!(await displayed('PaymentRequestsSheet')) && (await displayed('PaymentRequestsBell'))) {
+    await tap('PaymentRequestsBell');
+    console.log('J4: opened the payment request list.');
   }
-  await swipeFullScreen('down');
+  return false;
 }
 
 /**
  * Completes whatever Bitkit showed for the checkout: a pushed payment sheet, or the grab slider.
  * Returns when the payment has left Bitkit's confirmation slider.
+ * After Pay is tapped, the wait follows that confirmation instead of the original clock.
  */
 export async function completeBitkitPayment(): Promise<void> {
-  const deadline = Date.now() + 90_000;
-  let nextBellCheck = Date.now() + 15_000;
+  let deadline = Date.now() + 90_000;
+  let lastPayClick = 0;
   while (Date.now() < deadline) {
     if (await grabReady()) {
       await swipeToPay();
@@ -128,9 +134,12 @@ export async function completeBitkitPayment(): Promise<void> {
     }
     const sheet = await dismissOneBlockingSheet();
     if (sheet) console.log(`J4: a sheet was covering the payment: ${sheet}`);
-    if (Date.now() >= nextBellCheck) {
-      await openPaymentRequestFromBell();
-      nextBellCheck = Date.now() + 15_000;
+    if (Date.now() - lastPayClick > 8_000) {
+      const tapped = await advancePaymentRequest();
+      if (tapped) {
+        lastPayClick = Date.now();
+        deadline = Math.max(deadline, Date.now() + 60_000);
+      }
     }
     await driver.pause(500);
   }

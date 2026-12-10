@@ -124,9 +124,25 @@ export async function signInSellerAndPublish(
     stopKeepAlive = keepAppiumAlive();
     await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const receiving = await enableShopReceiving(web.page);
+      let receiving: 'already' | 'needs-approval';
+      try {
+        receiving = await enableShopReceiving(web.page);
+      } catch (error) {
+        if (attempt === 2) throw error;
+        console.log(`${logPrefix}: Bitcoin receiving was not ready. Opening settings again.`);
+        await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
+        continue;
+      }
       if (receiving === 'already') break;
-      const claim = await copyShopAuthLink(web.page);
+      let claim: string;
+      try {
+        claim = await copyShopAuthLink(web.page);
+      } catch (error) {
+        if (attempt === 2) throw error;
+        console.log(`${logPrefix}: the Bitkit approval link was not on the settings page. Opening it again.`);
+        await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
+        continue;
+      }
       stopKeepAlive();
       stopKeepAlive = undefined;
       await authorisePubkyLink(claim, title, { page: web.page, journey: `${logPrefix} shop` });
