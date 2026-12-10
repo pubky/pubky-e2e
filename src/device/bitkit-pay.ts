@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { dragOnElement, elementById, getReceiveAddress, getTotalBalance, swipeFullScreen, tap } from '@bitkit/helpers/actions';
 import { depositRegtestCoins, mineRegtestBlocks } from '../lib/blocktank';
 import { pressAuthorizeUntilDismissed } from './bitkit-auth';
@@ -136,4 +137,58 @@ export async function completeBitkitPayment(): Promise<void> {
     await driver.pause(500);
   }
   throw new Error('Bitkit did not show a payment slider or an Authorize sheet for the checkout.');
+}
+
+function warnPurchase(line: string): void {
+  console.log(`::warning::${line}`);
+  const summary = process.env.GITHUB_STEP_SUMMARY;
+  if (summary) fs.appendFileSync(summary, `- ${line}\n`);
+}
+
+async function screenXml(): Promise<string> {
+  try {
+    return await driver.getPageSource();
+  } catch {
+    return '';
+  }
+}
+
+/** True when an activity row is on screen. Null when the row could not be seen. */
+async function activityStillUnconfirmed(): Promise<boolean | undefined> {
+  if (await displayed('Close')) await tap('Close');
+  let xml = await screenXml();
+  if (!/ActivityShort|ActivitySavings|Confirms in/i.test(xml) && (await displayed('ActivityShowAll'))) {
+    await tap('ActivityShowAll');
+    await driver.pause(1_000);
+    xml = await screenXml();
+  }
+  if (/confirms in/i.test(xml)) return true;
+  if (/ActivityShort|ActivitySavings/i.test(xml)) return false;
+  return undefined;
+}
+
+/**
+ * Mines enough blocks for the listing payment to leave the mempool, then checks the activity row.
+ * A missing check warns. It does not fail the paid order.
+ */
+export async function minePurchaseConfirmations(): Promise<void> {
+  const mined = await mineRegtestBlocks(2);
+  console.log(`J4: mined ${mined.count} blocks after payment (HTTP ${mined.status}).`);
+  await driver.pause(4_000);
+  let pending = await activityStillUnconfirmed();
+  if (pending === true) {
+    const again = await mineRegtestBlocks(1);
+    console.log(`J4: activity still says Confirms in. Mined 1 more block (HTTP ${again.status}).`);
+    await driver.pause(4_000);
+    pending = await activityStillUnconfirmed();
+  }
+  if (pending === false) {
+    console.log('J4: the activity row no longer says Confirms in.');
+    return;
+  }
+  if (pending === true) {
+    warnPurchase('J4 purchase may still be unconfirmed. The activity row still says Confirms in after mining.');
+    return;
+  }
+  warnPurchase('J4 could not verify the purchase confirmed. No activity row was visible after mining.');
 }
