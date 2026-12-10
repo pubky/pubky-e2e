@@ -83,7 +83,7 @@ npm run bitkit:fetch
 
 `bitkit:fetch` is safe to repeat. The helper checkout stays put when the SHA already matches. The APK script keeps `aut/bitkit_e2e.apk` unless `BITKIT_APK_REFRESH=1` or `BITKIT_APK_VERSION` is set.
 
-The regtest APK is not a Bitkit GitHub release asset (those are mainnet). `.github/workflows/bitkit-apk.yml` runs nightly and on demand. It finds the latest `synonymdev/bitkit-android` release tag and, when this repo has no `bitkit-<tag>` release carrying `bitkit_e2e.apk`, builds the dev debug variant the way Bitkit's staging E2E workflow does (`E2E=true`, `E2E_BACKEND=network`) and uploads that APK. The Android test workflow downloads the latest such release, or a version pinned with the `bitkit_version` input (`BITKIT_APK_VERSION` locally). `BITKIT_APK_PATH` forces a local file.
+The regtest APK is not a Bitkit GitHub release asset (those are mainnet). `.github/workflows/bitkit-apk.yml` runs nightly and on demand. With no input it uses the latest `synonymdev/bitkit-android` release tag. `bitkit_ref` may instead be a branch, a tag, or a commit (`v3.2.0-rc4`, `feat/paykit-v0.2`, or a SHA). A tag is published as `bitkit-<tag>` and is not rebuilt once `bitkit_e2e.apk` is there. A branch is published as `bitkit-<branch>-<short sha>`, with slashes turned into hyphens, so a newer commit on that branch is built again. The workflow checks out that exact commit. The Android test workflow downloads the latest `bitkit-*` release, or one pinned with `bitkit_version` (`BITKIT_APK_VERSION` locally), including a branch build. `BITKIT_APK_PATH` forces a local file.
 
 ## Run
 
