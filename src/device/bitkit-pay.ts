@@ -120,6 +120,7 @@ async function advancePaymentRequest(): Promise<boolean> {
 export async function completeBitkitPayment(): Promise<void> {
   let deadline = Date.now() + 90_000;
   let lastPayClick = 0;
+  let payClicks = 0;
   while (Date.now() < deadline) {
     if (await grabReady()) {
       await swipeToPay();
@@ -134,11 +135,12 @@ export async function completeBitkitPayment(): Promise<void> {
     }
     const sheet = await dismissOneBlockingSheet();
     if (sheet) console.log(`J4: a sheet was covering the payment: ${sheet}`);
-    if (Date.now() - lastPayClick > 8_000) {
+    if (payClicks < 3 && Date.now() - lastPayClick > 8_000) {
       const tapped = await advancePaymentRequest();
       if (tapped) {
+        payClicks += 1;
         lastPayClick = Date.now();
-        deadline = Math.max(deadline, Date.now() + 60_000);
+        if (payClicks === 1) deadline = Math.max(deadline, Date.now() + 60_000);
       }
     }
     await driver.pause(500);
