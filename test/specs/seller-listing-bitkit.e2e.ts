@@ -47,6 +47,7 @@ describe('Seller listing approved in Bitkit', () => {
   });
 
   it('lists a regtest item as the seller wallet', async function () {
+    this.timeout(40 * 60 * 1000);
     const skip = process.env.J3_SKIP_REASON?.trim();
     if (skip) {
       console.warn(skip);

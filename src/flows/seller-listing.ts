@@ -1,6 +1,8 @@
 import type { BrowserContext, Page } from 'playwright-core';
 import { authorisePubkyLink, dismissPubkySheet, noteWebReachedSignedIn } from '../device/bitkit-auth';
+import { clearBitkitLogcat, savePaymentWindowLogcat } from '../device/bitkit-log';
 import { requireJ3Env, type J2Env } from '../lib/env';
+import { paymentStepTimeoutMs, recordPaymentStep } from '../lib/payment-timing';
 import { keepAppiumAlive } from '../lib/session';
 import type { StagingBrowser } from '../web/browser';
 import { startSignUp } from '../web/pages/landing';
@@ -160,7 +162,9 @@ export async function signInSellerAndPublish(
     }
 
     console.log(`${logPrefix}: wait until the sell page accepts a payment method`);
-    const sellDeadline = Date.now() + 90_000;
+    const sellStarted = Date.now();
+    clearBitkitLogcat();
+    const sellDeadline = sellStarted + paymentStepTimeoutMs();
     let sellReady = false;
     while (Date.now() < sellDeadline) {
       await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/sell');
@@ -188,9 +192,12 @@ export async function signInSellerAndPublish(
       }
       await web.page.waitForTimeout(2_000);
     }
+    const receivingLines = savePaymentWindowLogcat(`${logPrefix} receiving ready`);
     if (!sellReady) {
-      throw new Error(`${logPrefix}: the sell page still requires a payment method.`);
+      recordPaymentStep(`${logPrefix} receiving not ready`, sellStarted, sellStarted, receivingLines);
+      throw new Error(`${logPrefix}: the sell page still requires a payment method after the step limit.`);
     }
+    recordPaymentStep(`${logPrefix} receiving ready`, sellStarted, sellStarted, receivingLines);
 
     console.log(`${logPrefix}: publish the listing`);
     await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/sell');

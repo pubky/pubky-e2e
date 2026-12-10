@@ -59,7 +59,16 @@ export async function beginBitkitCheckout(page: Page, baseUrl: string, listingPa
     throw new Error(`Checkout pay stayed disabled. ${reason || excerpt}`);
   }
   await pay.click();
+  checkoutPayClickedAt = Date.now();
+  console.log(`J4: checkout pay clicked at ${new Date(checkoutPayClickedAt).toISOString()}.`);
   return undefined;
+}
+
+let checkoutPayClickedAt: number | undefined;
+
+/** Wall clock of the last checkout Pay click. Payment milestones are measured from here. */
+export function checkoutPayClickedAtMs(): number | undefined {
+  return checkoutPayClickedAt;
 }
 
 /** Opens the buyer's digital delivery and checks the text the seller saved. */
@@ -101,10 +110,15 @@ export async function revealDigitalDeliveryText(page: Page, title: string, expec
 }
 
 /** True when this signed-in shop shows the listing title next to a Paid status. */
-export async function orderShowsPaid(page: Page, baseUrl: string, title: string): Promise<boolean> {
+export async function orderShowsPaid(
+  page: Page,
+  baseUrl: string,
+  title: string,
+  timeoutMs = 60_000,
+): Promise<boolean> {
   await openShopPath(page, baseUrl, '/shop/marketplace/orders');
   const frame = shopFrame(page);
-  const deadline = Date.now() + 60_000;
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const text = await frame.locator('body').innerText().catch(() => '');
     const flat = text.replace(/\s+/g, ' ');

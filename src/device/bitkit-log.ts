@@ -102,14 +102,15 @@ export function saveAuthWindowLogcat(journey: string): string[] {
 }
 
 const PAYMENT_WINDOW =
-  /allPaymentRequests|payment request|PaymentRequest|inbox|httprelay|homeserver|Finished Paykit|republish|\b(408|429|500|502|503)\b|error/i;
+  /allPaymentRequests|payment request|PaymentRequest|inbox|httprelay|homeserver|Finished Paykit|republish|ldk|electrum|\b(408|429|500|502|503)\b/i;
 
-/** Redacted Paykit lines from the payment-request wait. Uploaded even when the attempt passes. */
-export function savePaymentWindowLogcat(label: string): void {
+/** Redacted Paykit, payment-request, LDK, and relay lines for one milestone window. */
+export function savePaymentWindowLogcat(label: string): string[] {
   const lines = scrubBitkitLog(readBitkitLogcat())
     .split('\n')
     .map((line) => safeTraceLine(line))
     .filter((line) => line.length > 0 && PAYMENT_WINDOW.test(line) && !/[A-Za-z0-9+/=]{40,}/.test(line))
-    .slice(0, 60);
-  writePaykitTrace(label, [`${new Date().toISOString()} logcat window`, ...lines]);
+    .slice(0, 40);
+  writePaykitTrace(label, [`${new Date().toISOString()} ${label}`, ...lines]);
+  return lines;
 }

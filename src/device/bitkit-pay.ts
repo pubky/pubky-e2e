@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import { dragOnElement, elementById, getReceiveAddress, getTotalBalance, swipeFullScreen, tap } from '@bitkit/helpers/actions';
 import { depositRegtestCoins, mineRegtestBlocks } from '../lib/blocktank';
+import { paymentStepTimeoutMs, recordPaymentStep } from '../lib/payment-timing';
+import { checkoutPayClickedAtMs } from '../web/pages/checkout';
 import { pressAuthorizeUntilDismissed } from './bitkit-auth';
 import { clearBitkitLogcat, savePaymentWindowLogcat } from './bitkit-log';
 import { dismissOneBlockingSheet } from './bitkit-wallet';
@@ -60,33 +62,6 @@ export async function ensureBuyerOnchainBalance(minimumSats: number): Promise<vo
   throw new Error(`Buyer balance stayed below ${minimumSats} sats after a regtest deposit and one mined block.`);
 }
 
-/** Swipe to pay, matching the Bitkit paykit journey. Retries the grab when the success sheet does not appear. */
-export async function swipeToPay(): Promise<void> {
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    if (!(await displayed('GRAB'))) {
-      console.log('J4: the payment slider closed.');
-      return;
-    }
-    await driver.pause(500);
-    try {
-      await dragOnElement('GRAB', 'right', 0.95);
-    } catch (error) {
-      console.log(`J4: swipe to pay could not move the slider (attempt ${attempt}).`);
-      if (!(await displayed('GRAB'))) return;
-      continue;
-    }
-    try {
-      await elementById('SendSuccess').waitForDisplayed({ timeout: 15_000 });
-      if (await displayed('Close')) await tap('Close');
-      return;
-    } catch {
-      console.log(`J4: swipe to pay did not reach SendSuccess (attempt ${attempt}).`);
-    }
-  }
-  if (!(await displayed('GRAB'))) return;
-  throw new Error('Bitkit swipe to pay did not reach SendSuccess.');
-}
-
 async function grabReady(): Promise<boolean> {
   if (!(await displayed('GRAB'))) return false;
   return elementById('GRAB')
@@ -101,98 +76,146 @@ async function clickSelector(selector: string): Promise<boolean> {
   return true;
 }
 
-/**
- * Completes whatever Bitkit showed for the checkout: a pushed payment sheet, or the grab slider.
- * The bell is not opened from here. Opening it covered the automatic confirmation sheet,
- * and Pay on that list did not open the slider.
- * A Pay button that is already on screen is tapped once.
- */
-/** Leave Bitkit and open it again. A foreground resume is when Bitkit polls Paykit. */
-async function resumeBitkit(): Promise<void> {
-  const at = new Date().toISOString();
-  console.log(`J4: ${at} leaving Bitkit and opening it again so Paykit polls.`);
-  try {
-    await driver.background(2);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'background failed';
-    console.log(`J4: background did not complete (${message}). Activating Bitkit.`);
-    await driver.activateApp('to.bitkit.dev');
-  }
-  if (await displayed('Send')) {
-    await swipeFullScreen('down', { downStartYPercent: 0.45, downEndYPercent: 0.8, durationMs: 400 });
-    console.log('J4: pulled the wallet home down to refresh.');
-  }
-}
-
-/** Opens the bell once, only to see whether a request arrived without presenting itself. */
-async function inspectPaymentRequestList(): Promise<void> {
-  if (await displayed('GRAB') || await displayed('PaymentRequestConfirm')) return;
-  if (!(await displayed('PaymentRequestsBell'))) {
-    console.log(`J4: ${new Date().toISOString()} the payment-request bell is not on screen.`);
-    return;
-  }
-  await tap('PaymentRequestsBell');
-  await driver.pause(800);
-  const xml = await screenXml();
-  const listed = /PaymentRequestPay-/.test(xml);
-  console.log(
-    `J4: ${new Date().toISOString()} opened the bell. ${listed ? 'A request is listed.' : 'No pay row is listed.'}`,
-  );
-  if (listed) {
-    await clickSelector('android=new UiSelector().resourceIdMatches("PaymentRequestPay-.*")');
-    console.log('J4: paying the request that was waiting in the list.');
-    return;
-  }
-  await swipeFullScreen('down', { downStartYPercent: 0.35, downEndYPercent: 0.8 });
-}
-
-export async function completeBitkitPayment(): Promise<void> {
-  const started = Date.now();
-  const deadline = started + 90_000;
-  let resumed = false;
-  let inspectedList = false;
-  let tappedListPay = false;
-  let tappedDetailsPay = false;
+/** Starts a Bitkit log window. The returned clock is the start of the next milestone. */
+export function beginPaymentWindow(): number {
   clearBitkitLogcat();
-  console.log(`J4: ${new Date().toISOString()} waiting for the payment request in Bitkit.`);
-  try {
-    while (Date.now() < deadline) {
-      if (await grabReady()) {
-        console.log(`J4: ${new Date().toISOString()} slider visible after ${Math.round((Date.now() - started) / 1000)}s.`);
-        await swipeToPay();
-        return;
-      }
-      if (await displayed('ContinueAmount')) {
-        await tap('ContinueAmount');
-        continue;
-      }
-      if (await displayed('PubkyAuthAuthorize')) {
-        await pressAuthorizeUntilDismissed();
-      }
-      const sheet = await dismissOneBlockingSheet();
-      if (sheet) console.log(`J4: a sheet was covering the payment: ${sheet}`);
-      if (!tappedDetailsPay && (await clickSelector('android=new UiSelector().resourceId("PaymentRequestDetailsPay")'))) {
-        tappedDetailsPay = true;
-        console.log(`J4: ${new Date().toISOString()} paying from the request details.`);
-      } else if (
-        !tappedListPay &&
-        (await clickSelector('android=new UiSelector().resourceIdMatches("PaymentRequestPay-.*")'))
-      ) {
-        tappedListPay = true;
-        console.log(`J4: ${new Date().toISOString()} paying a request that was already listed.`);
-      } else if (!resumed && Date.now() - started > 15_000) {
-        resumed = true;
-        await resumeBitkit();
-      } else if (resumed && !inspectedList && Date.now() - started > 40_000) {
-        inspectedList = true;
-        await inspectPaymentRequestList();
-      }
-      await driver.pause(500);
-    }
-    throw new Error('Bitkit did not show a payment slider or an Authorize sheet for the checkout.');
-  } finally {
-    savePaymentWindowLogcat('buyer-payment');
+  return Date.now();
+}
+
+/** Records a web order step. The clock starts at the checkout Pay click. */
+export function recordOrderStep(name: string, stepStartedAtMs: number): void {
+  const origin = checkoutPayClickedAtMs() ?? stepStartedAtMs;
+  recordPaymentStep(name, origin, stepStartedAtMs, savePaymentWindowLogcat(name));
+}
+
+function checkoutOrigin(): number {
+  return checkoutPayClickedAtMs() ?? Date.now();
+}
+
+function finishPaymentStep(name: string, originMs: number, stepStartedAtMs: number): void {
+  recordPaymentStep(name, originMs, stepStartedAtMs, savePaymentWindowLogcat(name));
+  clearBitkitLogcat();
+}
+
+function visiblePaymentControls(xml: string): string {
+  const ids = [
+    'GRAB',
+    'PaymentRequestsBell',
+    'PaymentRequestsSheet',
+    'PaymentRequestConfirm',
+    'PaymentRequestDetailsPay',
+    'SendSuccess',
+  ];
+  const present = ids.filter((id) => xml.includes(id));
+  if (/PaymentRequestPay-/.test(xml)) present.push('PaymentRequestPay');
+  return present.length > 0 ? present.join(', ') : 'none';
+}
+
+async function notePaymentScreen(label: string): Promise<void> {
+  const xml = await screenXml();
+  console.log(`J4: ${new Date().toISOString()} ${label}. On screen: ${visiblePaymentControls(xml)}.`);
+}
+
+async function paymentRequestVisible(): Promise<boolean> {
+  if (await displayed('GRAB') || await displayed('PaymentRequestConfirm') || await displayed('PaymentRequestDetailsPay')) {
+    return true;
   }
+  const xml = await screenXml();
+  return /PaymentRequestsSheet|PaymentRequestPay-|PaymentRequestDetailsScreen/.test(xml);
+}
+
+/**
+ * Waits for the shop's payment request and completes it.
+ * Each step has its own five-minute bound. Nothing here backgrounds Bitkit or opens the bell:
+ * a request that only sits in the bell is recorded as slow or missing, not refreshed away.
+ * A Pay button that is already on screen is tapped, because that is the payment itself.
+ */
+export async function completeBitkitPayment(): Promise<void> {
+  const origin = checkoutOrigin();
+  clearBitkitLogcat();
+  console.log(`J4: ${new Date().toISOString()} waiting for the payment request. No refresh gesture is used.`);
+  const requestStarted = Date.now();
+  const requestDeadline = requestStarted + paymentStepTimeoutMs();
+  let tappedDetailsPay = false;
+  let tappedListPay = false;
+  let nextNote = requestStarted + 30_000;
+  while (Date.now() < requestDeadline) {
+    if (await paymentRequestVisible()) {
+      finishPaymentStep('J4 payment request visible', origin, requestStarted);
+      break;
+    }
+    if (Date.now() >= nextNote) {
+      nextNote = Date.now() + 30_000;
+      await notePaymentScreen('still waiting for a payment request');
+    }
+    if (await displayed('PubkyAuthAuthorize')) await pressAuthorizeUntilDismissed();
+    const sheet = await dismissOneBlockingSheet();
+    if (sheet) console.log(`J4: a sheet was covering the payment: ${sheet}`);
+    await driver.pause(1_000);
+  }
+  if (!(await paymentRequestVisible())) {
+    await notePaymentScreen('payment request was not visible');
+    savePaymentWindowLogcat('J4 payment request missing');
+    throw new Error('Bitkit did not show a payment request within the step limit after checkout.');
+  }
+
+  const sliderStarted = Date.now();
+  const sliderDeadline = sliderStarted + paymentStepTimeoutMs();
+  let nextSliderNote = sliderStarted + 30_000;
+  while (Date.now() < sliderDeadline) {
+    if (await grabReady()) {
+      finishPaymentStep('J4 slider enabled', origin, sliderStarted);
+      break;
+    }
+    if (Date.now() >= nextSliderNote) {
+      nextSliderNote = Date.now() + 30_000;
+      await notePaymentScreen('slider is not enabled yet');
+    }
+    if (await displayed('ContinueAmount')) {
+      await tap('ContinueAmount');
+      continue;
+    }
+    if (!tappedDetailsPay && (await displayed('PaymentRequestDetailsPay'))) {
+      await tap('PaymentRequestDetailsPay');
+      tappedDetailsPay = true;
+      console.log('J4: tapped Pay on the request details. That control was already on screen.');
+    } else if (!tappedListPay && (await clickSelector('android=new UiSelector().resourceIdMatches("PaymentRequestPay-.*")'))) {
+      tappedListPay = true;
+      console.log('J4: tapped Pay on a request that was already on screen.');
+    }
+    const sheet = await dismissOneBlockingSheet();
+    if (sheet) console.log(`J4: a sheet was covering the payment: ${sheet}`);
+    await driver.pause(1_000);
+  }
+  if (!(await grabReady())) {
+    await notePaymentScreen('slider stayed disabled');
+    savePaymentWindowLogcat('J4 slider missing');
+    throw new Error('Bitkit showed a payment request, but the slider did not become active within the step limit.');
+  }
+
+  const slideStarted = Date.now();
+  await dragOnElement('GRAB', 'right', 0.95);
+  finishPaymentStep('J4 slide done', origin, slideStarted);
+
+  const successStarted = Date.now();
+  const successDeadline = successStarted + paymentStepTimeoutMs();
+  let swipes = 1;
+  while (Date.now() < successDeadline) {
+    if (await displayed('SendSuccess')) {
+      if (await displayed('Close')) await tap('Close');
+      finishPaymentStep('J4 Bitkit success', origin, successStarted);
+      return;
+    }
+    if (swipes < 3 && (await grabReady()) && Date.now() - slideStarted > swipes * 20_000) {
+      await dragOnElement('GRAB', 'right', 0.95);
+      swipes += 1;
+      console.log(`J4: swiped the slider again (${swipes} of 3).`);
+    }
+    await driver.pause(1_000);
+  }
+  await notePaymentScreen('SendSuccess was not visible');
+  savePaymentWindowLogcat('J4 success missing');
+  throw new Error('Bitkit did not show SendSuccess within the step limit after the slide.');
 }
 
 function warnPurchase(line: string): void {
@@ -228,23 +251,33 @@ async function activityStillUnconfirmed(): Promise<boolean | undefined> {
  * A missing check warns. It does not fail the paid order.
  */
 export async function minePurchaseConfirmations(): Promise<void> {
+  const origin = checkoutPayClickedAtMs() ?? Date.now();
+  const started = Date.now();
+  clearBitkitLogcat();
+  const deadline = started + paymentStepTimeoutMs();
   const mined = await mineRegtestBlocks(2);
   console.log(`J4: mined ${mined.count} blocks after payment (HTTP ${mined.status}).`);
-  await driver.pause(4_000);
-  let pending = await activityStillUnconfirmed();
-  if (pending === true) {
-    const again = await mineRegtestBlocks(1);
-    console.log(`J4: activity still says Confirms in. Mined 1 more block (HTTP ${again.status}).`);
+  let pending: boolean | undefined;
+  let extraMines = 0;
+  while (Date.now() < deadline) {
     await driver.pause(4_000);
     pending = await activityStillUnconfirmed();
+    if (pending === false) {
+      recordPaymentStep('J4 tx confirmed', origin, started, savePaymentWindowLogcat('J4 tx confirmed'));
+      console.log('J4: the activity row no longer says Confirms in.');
+      return;
+    }
+    if (pending === true && extraMines < 2) {
+      extraMines += 1;
+      const again = await mineRegtestBlocks(1);
+      console.log(`J4: activity still says Confirms in. Mined 1 more block (HTTP ${again.status}).`);
+    }
   }
-  if (pending === false) {
-    console.log('J4: the activity row no longer says Confirms in.');
-    return;
-  }
+  const name = pending === true ? 'J4 tx still unconfirmed' : 'J4 tx check inconclusive';
+  recordPaymentStep(name, origin, started, savePaymentWindowLogcat(name));
   if (pending === true) {
-    warnPurchase('J4 purchase may still be unconfirmed. The activity row still says Confirms in after mining.');
+    warnPurchase('J4 purchase may still be unconfirmed. The activity row still says Confirms in after the step limit.');
     return;
   }
-  warnPurchase('J4 could not verify the purchase confirmed. No activity row was visible after mining.');
+  warnPurchase('J4 could not verify the purchase confirmed. No activity row was visible after the step limit.');
 }

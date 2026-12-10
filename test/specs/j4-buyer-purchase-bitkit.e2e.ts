@@ -2,12 +2,19 @@ import path from 'node:path';
 import type { BrowserContext, ConsoleMessage, Page, Request, Response } from 'playwright-core';
 import { safeTraceLine, safeTraceUrl, writePaykitTrace } from '../../src/lib/paykit-trace';
 import { authorisePubkyLink } from '../../src/device/bitkit-auth';
-import { completeBitkitPayment, ensureBuyerOnchainBalance, minePurchaseConfirmations } from '../../src/device/bitkit-pay';
+import {
+  beginPaymentWindow,
+  completeBitkitPayment,
+  ensureBuyerOnchainBalance,
+  minePurchaseConfirmations,
+  recordOrderStep,
+} from '../../src/device/bitkit-pay';
 import { copyActivePubky, describePubky, logPubkyRecord } from '../../src/device/bitkit-pubky';
 import { restoreWalletFromSeed } from '../../src/device/bitkit-wallet';
 import { deleteListing, signInPubkyWithBitkit, signInSellerAndPublish, signUpPubkyWithSms } from '../../src/flows/seller-listing';
 import { requireJ4Env } from '../../src/lib/env';
 import { fetchShopCountry, sellingBlockReason } from '../../src/lib/exit-country';
+import { paymentStepTimeoutMs } from '../../src/lib/payment-timing';
 import { RUN_ID } from '../../src/lib/run';
 import { keepAppiumAlive } from '../../src/lib/session';
 import { currentRecording } from '../../src/lib/videos';
@@ -108,6 +115,7 @@ describe('J4 buyer purchase approved in Bitkit', () => {
   });
 
   it('buys a fresh listing with the buyer wallet @j4', async function () {
+    this.timeout(70 * 60 * 1000);
     const skip = process.env.J3_SKIP_REASON?.trim() || process.env.J4_SKIP_REASON?.trim();
     if (skip) {
       console.warn(skip);
@@ -182,16 +190,22 @@ describe('J4 buyer purchase approved in Bitkit', () => {
 
     console.log('J4 step 5: checkout with Bitkit');
     await payForListing(buyer, env.pubkyAppBaseUrl, listing.listingPath, title);
+    const stepLimit = paymentStepTimeoutMs();
+    let paidWatch = beginPaymentWindow();
+    let buyerPaid = await orderShowsPaid(buyer, env.pubkyAppBaseUrl, title, stepLimit);
+    if (buyerPaid) recordOrderStep('J4 order paid', paidWatch);
+    else recordOrderStep('J4 order not paid yet', paidWatch);
     await minePurchaseConfirmations();
 
-    let buyerPaid = await orderShowsPaid(buyer, env.pubkyAppBaseUrl, title);
     if (!buyerPaid) {
       console.log(
         'J4: the order was not paid after one Bitkit payment. Paying again. pubky/locks#105 describes a second payment when more than one device is involved.',
       );
       await payForListing(buyer, env.pubkyAppBaseUrl, listing.listingPath, title);
+      paidWatch = beginPaymentWindow();
+      buyerPaid = await orderShowsPaid(buyer, env.pubkyAppBaseUrl, title, stepLimit);
+      recordOrderStep(buyerPaid ? 'J4 order paid' : 'J4 order not paid yet', paidWatch);
       await minePurchaseConfirmations();
-      buyerPaid = await orderShowsPaid(buyer, env.pubkyAppBaseUrl, title);
     }
     if (!buyerPaid) {
       const excerpt = await ordersExcerpt(buyer);
@@ -202,7 +216,9 @@ describe('J4 buyer purchase approved in Bitkit', () => {
     console.log('J4 step 5: buyer opened the digital delivery text');
 
     console.log('J4 step 6: seller orders show the listing as paid');
-    const sellerPaid = await orderShowsPaid(cleanup.seller.page, env.pubkyAppBaseUrl, title);
+    const sellerWatch = beginPaymentWindow();
+    const sellerPaid = await orderShowsPaid(cleanup.seller.page, env.pubkyAppBaseUrl, title, stepLimit);
+    recordOrderStep(sellerPaid ? 'J4 seller order paid' : 'J4 seller order not paid', sellerWatch);
     if (!sellerPaid) {
       const excerpt = await ordersExcerpt(cleanup.seller.page);
       throw new Error(`Seller orders did not show the listing as paid. Page said: ${excerpt}`);
