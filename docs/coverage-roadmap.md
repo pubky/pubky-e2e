@@ -11,7 +11,7 @@ What pubky-e2e already runs, and which flows are worth adding next. Ranked by th
 | J3 | Seller seed restore, Bitkit sign-in, Bitcoin receiving, a digital listing a guest can see, cleanup. | PR #9 |
 | J4 | Buyer sign-in or SMS sign-up, checkout, Bitkit swipe to pay, one Blocktank regtest block, paid orders for buyer and seller. | PR #10 |
 
-CI exits through a Swiss Proton WireGuard tunnel because staging refuses selling from EU, UK, and US addresses. Screen recordings are uploaded once and kept for 5 days. Logs, screenshots, page source, and logcat are uploaded only when the job fails, also for 5 days.
+CI exits through a Swiss Proton WireGuard tunnel because staging refuses selling from EU, UK, and US addresses. Screen recordings are uploaded once and kept for 5 days. A small restore note is uploaded on every attempt. Logs, screenshots, page source, and the wider logcat are uploaded only when the job fails, also for 5 days.
 
 ## What the recent runs showed
 
@@ -19,17 +19,19 @@ Pubky auth on this Android build takes about 20 to 45 seconds. The relay log sho
 
 The Authorize control is no longer the failure. The emulator is switched to gestural immersive navigation before the suite, and the auth sheet completes. Appium's in-test `adb_shell` call is refused unless that insecure feature is enabled, so the shell script before the suite is the change that actually hides the navigation bar.
 
-Seller restore is the flake. `restoreWallet` sometimes throws `Wallet home did not show after restore` after Get Started. A full-suite retry then passes. The saved logcat for that timeout is not in the job log, and a job that passes on retry does not upload the failure bundle, so Spark, Breez, and Firebase lines from that stall were not available here. The published regtest APK has an empty `BREEZ_API_KEY` (Spark off) and an empty `BLOCKTANK_REGTEST_AUTH`.
+Seller restore failed when a Received Bitcoin sheet covered the balance. On run 48439258293 the timeout page source was `ReceivedTransactionButton` ("Excellent!") for 1,500 sats, not Move to Spark and not a spending-balance error. The restore wait now taps that button, and a short redacted `to.bitkit.dev` note is uploaded on every attempt. The latest J2 and J3 head passed on the first attempt. The note showed VSS restore, then LDK and Electrum. Firebase starts and reports that Google Play services are missing. Spark stays off: `BREEZ_API_KEY` and `BLOCKTANK_REGTEST_AUTH` are empty. A bare Appium `adb_shell` feature name made the server exit, so that flag is not set.
+
+J4 still fails the first attempt after restore. The payment sometimes stays behind `PaymentRequestsBell` on the widgets home. When the grab slider does appear, three swipes can leave it up without `SendSuccess`. The buyer Reveal text control was not visible on a paid orders page within 30s, so that assertion is not a stable check yet.
 
 ## Next flows
 
-### 1. Make seller restore reliable, then keep J4 on two clean passes
+### 1. Make the Bitkit swipe reach a paid order on the first attempt
 
-Risk: high. A restore that needs a full rerun hides real failures and doubles CI. Cost: low once the stall screen and logcat are in the job log. Do this before adding journeys.
+Risk: high. Restore can pass and the grab slider can still miss `SendSuccess`, or the request can stay in the bell. A full rerun hides that and doubles CI. Cost: medium. It is the same J4, with the slider and the payment-request list, not a new journey.
 
-### 2. Digital delivery content, then the paid order the buyer can open
+### 2. Buyer opens the digital delivery text
 
-Risk: high. Checkout refused to pay until the edit page saved how buyers receive the item. J4 now saves a text delivery. The next assertion is that the buyer can open that text on the paid order. Cost: low. It extends J4 rather than adding a wallet restore.
+Risk: high for the marketplace, and the current orders page did not show Reveal text within 30s after the order was paid. Cost: low once the control is on the paid order. It extends J4. Do not fail the paid-order check on a missing button until that screen is stable.
 
 ### 3. Order lifecycle after payment
 
