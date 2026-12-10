@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { redact } from '../lib/env';
+import { safeTraceLine, writePaykitTrace } from '../lib/paykit-trace';
 import { noteAuthLogExcerpt } from '../lib/videos';
 
 const INTERESTING =
@@ -98,4 +99,17 @@ export function saveAuthWindowLogcat(journey: string): string[] {
       : `${journey}: auth logcat had no republish, Paykit queue, or relay 408/429 lines.`,
   );
   return excerpt;
+}
+
+const PAYMENT_WINDOW =
+  /allPaymentRequests|payment request|PaymentRequest|inbox|httprelay|homeserver|Finished Paykit|republish|\b(408|429|500|502|503)\b|error/i;
+
+/** Redacted Paykit lines from the payment-request wait. Uploaded even when the attempt passes. */
+export function savePaymentWindowLogcat(label: string): void {
+  const lines = scrubBitkitLog(readBitkitLogcat())
+    .split('\n')
+    .map((line) => safeTraceLine(line))
+    .filter((line) => line.length > 0 && PAYMENT_WINDOW.test(line) && !/[A-Za-z0-9+/=]{40,}/.test(line))
+    .slice(0, 60);
+  writePaykitTrace(label, [`${new Date().toISOString()} logcat window`, ...lines]);
 }

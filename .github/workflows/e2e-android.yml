@@ -255,6 +255,15 @@ jobs:
         if: always()
         run: npx tsx scripts/report-auth-timing.ts
 
+      - name: Upload Paykit traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-paykit-${{ github.run_attempt }}
+          path: artifacts/paykit/**
+          if-no-files-found: ignore
+          retention-days: 5
+
       - name: Upload restore notes
         if: always()
         uses: actions/upload-artifact@v4

@@ -6,7 +6,13 @@ export function typeText(testId: string, text: string): Promise<void>;
 export function confirmInputOnKeyboard(): Promise<void>;
 export function swipeFullScreen(
   direction: 'up' | 'down' | 'left' | 'right',
-  options?: { upStartYPercent?: number; upEndYPercent?: number },
+  options?: {
+    downStartYPercent?: number;
+    downEndYPercent?: number;
+    upStartYPercent?: number;
+    upEndYPercent?: number;
+    durationMs?: number;
+  },
 ): Promise<void>;
 export function completeOnboarding(options?: { enableUsdt?: boolean }): Promise<void>;
 export function restoreWallet(
