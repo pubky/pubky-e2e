@@ -4,14 +4,13 @@ What pubky-e2e already runs, and which flows are worth adding next. Ranked by th
 
 ## Already covered
 
-| Journey | What is proved | Where |
+| Test | What is proved | Where |
 | --- | --- | --- |
-| J1 | In-browser key sign-up is gone from pubky-app. | No test remains. |
-| J2 | SMS sign-up on staging, approved in a fresh Bitkit wallet, pubky matches, a post is published. | PR #9 |
-| J3 | Seller seed restore, Bitkit sign-in, Bitcoin receiving, a digital listing a guest can see, cleanup. | PR #9 |
-| J4 | Buyer sign-in or SMS sign-up, checkout, Bitkit swipe to pay, one Blocktank regtest block, paid orders for buyer and seller. | PR #10 |
+| signup-sms-bitkit | SMS sign-up on staging, approved in a fresh Bitkit wallet, pubky matches, a post is published. | PR #9 |
+| seller-listing-bitkit | Seller seed restore, Bitkit sign-in, Bitcoin receiving, a digital listing a guest can see, cleanup. | PR #9 |
+| buyer-purchase-bitkit | Buyer sign-in or SMS sign-up, checkout, Bitkit swipe to pay, one Blocktank regtest block, paid orders for buyer and seller. | PR #10 |
 
-CI exits through a Swiss Proton WireGuard tunnel because staging refuses selling from EU, UK, and US addresses. Screen recordings are uploaded once and kept for 5 days. A small restore note is uploaded on every attempt. Logs, screenshots, page source, and the wider logcat are uploaded only when the job fails, also for 5 days.
+CI exits through a Swiss Proton WireGuard tunnel because staging refuses selling from EU, UK, and US addresses. Each test uploads its own combined video, kept for 5 days. A small restore note is uploaded on every attempt. Logs, screenshots, page source, and the wider logcat are uploaded only when the job fails, also for 5 days.
 
 ## What the recent runs showed
 
@@ -19,23 +18,23 @@ Pubky auth on this Android build takes about 20 to 45 seconds. The relay log sho
 
 The Authorize control is no longer the failure. The emulator is switched to gestural immersive navigation before the suite, and the auth sheet completes. Appium's in-test `adb_shell` call is refused unless that insecure feature is enabled, so the shell script before the suite is the change that actually hides the navigation bar.
 
-Seller restore failed when a Received Bitcoin sheet covered the balance. On run 48439258293 the timeout page source was `ReceivedTransactionButton` ("Excellent!") for 1,500 sats, not Move to Spark and not a spending-balance error. The restore wait now taps that button, and a short redacted `to.bitkit.dev` note is uploaded on every attempt. The latest J2 and J3 head passed on the first attempt. The note showed VSS restore, then LDK and Electrum. Firebase starts and reports that Google Play services are missing. Spark stays off: `BREEZ_API_KEY` and `BLOCKTANK_REGTEST_AUTH` are empty. A bare Appium `adb_shell` feature name made the server exit, so that flag is not set.
+Seller restore failed when a Received Bitcoin sheet covered the balance. On run 48439258293 the timeout page source was `ReceivedTransactionButton` ("Excellent!") for 1,500 sats, not Move to Spark and not a spending-balance error. The restore wait now taps that button, and a short redacted `to.bitkit.dev` note is uploaded on every attempt. The latest signup and seller-listing head passed on the first attempt. The note showed VSS restore, then LDK and Electrum. Firebase starts and reports that Google Play services are missing. Spark stays off: `BREEZ_API_KEY` and `BLOCKTANK_REGTEST_AUTH` are empty. A bare Appium `adb_shell` feature name made the server exit, so that flag is not set.
 
-J4 passed on the first attempt in run 48490423670 (3 passing, 18m 49s), including the buyer opening the delivery text. Earlier attempts failed when the suite opened the payment-request bell over the automatic slider, or when three swipes left the slider up without `SendSuccess`. The test no longer opens the bell, backgrounds Bitkit, or pulls to refresh. Each payment step waits up to five minutes, records its time from the checkout click, and warns when a step takes longer than 30 seconds. Two first-attempt greens with that timing are still required before this is treated as stable.
+buyer-purchase-bitkit passed on the first attempt in run 48490423670 (3 passing, 18m 49s), including the buyer opening the delivery text. Earlier attempts failed when the suite opened the payment-request bell over the automatic slider, or when three swipes left the slider up without `SendSuccess`. The test no longer opens the bell, backgrounds Bitkit, or pulls to refresh. Each payment step waits up to five minutes, records its time from the checkout click, and warns when a step takes longer than 30 seconds. Two first-attempt greens with that timing are still required before this is treated as stable.
 
 ## Next flows
 
 ### 1. Make the Bitkit swipe reach a paid order on the first attempt
 
-Risk: high. Restore can pass and the grab slider can still miss `SendSuccess`, or the request can stay in the bell. A full rerun hides that and doubles CI. Cost: medium. It is the same J4, with the slider and the payment-request list, not a new journey.
+Risk: high. Restore can pass and the grab slider can still miss `SendSuccess`, or the request can stay in the bell. A full rerun hides that and doubles CI. Cost: medium. It is the same buyer purchase, with the slider and the payment-request list, not a new journey.
 
 ### 2. Buyer opens the digital delivery text
 
-Risk: high for the marketplace, and the current orders page did not show Reveal text within 30s after the order was paid. Cost: low once the control is on the paid order. It extends J4. Do not fail the paid-order check on a missing button until that screen is stable.
+Risk: high for the marketplace, and the current orders page did not show Reveal text within 30s after the order was paid. Cost: low once the control is on the paid order. It extends buyer-purchase-bitkit. Do not fail the paid-order check on a missing button until that screen is stable.
 
 ### 3. Order lifecycle after payment
 
-Risk: high for a marketplace that ships or delivers. Mark fulfilled, confirm the buyer sees the new state, and cover a seller notification if staging shows one. Cost: medium. It needs the paid J4 order and more UI, not a new wallet.
+Risk: high for a marketplace that ships or delivers. Mark fulfilled, confirm the buyer sees the new state, and cover a seller notification if staging shows one. Cost: medium. It needs the paid buyer-purchase-bitkit order and more UI, not a new wallet.
 
 ### 4. Physical listing and a delivery key
 
@@ -43,11 +42,11 @@ Risk: high. Shipping cannot be published until the seller has a delivery key, an
 
 ### 5. Profile edit, follow, and a second post
 
-Risk: medium. J2 already publishes one post. Editing the profile and following another pubky catches homeserver writes that sign-up does not. Cost: low to medium on the same J2 session.
+Risk: medium. signup-sms-bitkit already publishes one post. Editing the profile and following another pubky catches homeserver writes that sign-up does not. Cost: low to medium on the same signup session.
 
 ### 6. Mobile web on the emulator's Chrome, with an `intent://` handoff
 
-Risk: medium. J2 uses desktop Chromium and pastes `pubkyauth://` into Bitkit's scan prompt. A phone browser is the path real users take. Cost: high. Chrome on the emulator, the intent chooser, and the return to the browser are a new driver surface.
+Risk: medium. signup-sms-bitkit uses desktop Chromium and pastes `pubkyauth://` into Bitkit's scan prompt. A phone browser is the path real users take. Cost: high. Chrome on the emulator, the intent chooser, and the return to the browser are a new driver surface.
 
 ### 7. Refunds and disputes
 
@@ -55,7 +54,7 @@ Risk: medium once orders exist, and only if staging exposes them. Cost: high and
 
 ### 8. Pubky Ring as a second signer
 
-Risk: medium. Bitkit is the only signer in CI. Ring is the other app that approves `pubkyauth://`. Cost: high. It wants its own APK workflow, its own screens, and a shared approve interface, on a branch that does not change J2 to J4. Start only after restore and J4 are clean on the first attempt.
+Risk: medium. Bitkit is the only signer in CI. Ring is the other app that approves `pubkyauth://`. Cost: high. It wants its own APK workflow, its own screens, and a shared approve interface, on a branch that does not change signup-sms-bitkit or buyer-purchase-bitkit. Start only after restore and the buyer purchase are clean on the first attempt.
 
 ### 9. iOS
 

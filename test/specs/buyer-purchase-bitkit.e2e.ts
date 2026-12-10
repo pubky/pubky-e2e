@@ -80,7 +80,7 @@ async function payForListing(page: Page, baseUrl: string, listingPath: string, p
       if (!approval) break;
       stopKeepAlive();
       stopKeepAlive = undefined;
-      await authorisePubkyLink(approval, profileName, { page, journey: 'J4 payment' });
+      await authorisePubkyLink(approval, profileName, { page, journey: 'buyer purchase payment' });
       stopKeepAlive = keepAppiumAlive();
     }
     stopKeepAlive();
@@ -92,16 +92,16 @@ async function payForListing(page: Page, baseUrl: string, listingPath: string, p
   }
 }
 
-describe('J4 buyer purchase approved in Bitkit', () => {
+describe('Buyer purchase approved in Bitkit', () => {
   after(async () => {
     const seller = cleanup.seller;
     try {
       if (seller && cleanup.listingPath) {
         await deleteListing(seller.page, requireJ4Env().pubkyAppBaseUrl, cleanup.listingPath);
-        console.log('J4 cleanup: listing delete attempted');
+        console.log('buyer purchase cleanup: listing delete attempted');
       }
     } catch (error) {
-      console.warn(`J4 cleanup skipped: ${error instanceof Error ? error.message : 'unknown error'}`);
+      console.warn(`buyer purchase cleanup skipped: ${error instanceof Error ? error.message : 'unknown error'}`);
     } finally {
       await cleanup.buyer?.close().catch(() => undefined);
       if (seller) {
@@ -114,7 +114,7 @@ describe('J4 buyer purchase approved in Bitkit', () => {
     }
   });
 
-  it('buys a fresh listing with the buyer wallet @j4', async function () {
+  it('buys a fresh listing with the buyer wallet', async function () {
     this.timeout(70 * 60 * 1000);
     const skip = process.env.J3_SKIP_REASON?.trim() || process.env.J4_SKIP_REASON?.trim();
     if (skip) {
@@ -123,13 +123,13 @@ describe('J4 buyer purchase approved in Bitkit', () => {
       return;
     }
     if (!process.env.BITKIT_BUYER_SEED?.trim() || !process.env.BLOCKTANK_REGTEST_AUTH?.trim()) {
-      console.warn('BITKIT_BUYER_SEED or BLOCKTANK_REGTEST_AUTH is not set, so J4 is skipped.');
+      console.warn('BITKIT_BUYER_SEED or BLOCKTANK_REGTEST_AUTH is not set, so buyer purchase is skipped.');
       this.skip();
       return;
     }
 
     const country = await fetchShopCountry();
-    console.log(`J4: shop client-region ${country || 'unread'}`);
+    console.log(`buyer purchase: shop client-region ${country || 'unread'}`);
     const blocked = sellingBlockReason(country, 'Shop client-region');
     if (blocked) throw new Error(blocked);
 
@@ -137,7 +137,7 @@ describe('J4 buyer purchase approved in Bitkit', () => {
     const title = listingTitle();
     const started = Date.now();
 
-    console.log('J4 step 1: restore the seller wallet and publish e2e listing');
+    console.log('buyer purchase step 1: restore the seller wallet and publish e2e listing');
     await restoreWalletFromSeed(env.sellerSeed);
     cleanup.seller = await launchStagingBrowser({
       baseUrl: env.pubkyAppBaseUrl,
@@ -145,24 +145,24 @@ describe('J4 buyer purchase approved in Bitkit', () => {
       password: env.basicAuthPass,
       recordVideoTo: currentRecording(),
     });
-    const listing = await signInSellerAndPublish(cleanup.seller, title, 'J4');
+    const listing = await signInSellerAndPublish(cleanup.seller, title, 'buyer purchase');
     cleanup.listingPath = listing.listingPath;
 
-    console.log('J4 step 2: restore the buyer wallet');
+    console.log('buyer purchase step 2: restore the buyer wallet');
     await restoreWalletFromSeed(env.buyerSeed);
-    console.log('J4 step 3: fund the buyer when the balance is below the purchase');
+    console.log('buyer purchase step 3: fund the buyer when the balance is below the purchase');
     await ensureBuyerOnchainBalance(BUYER_MINIMUM_SATS);
     const copied = await copyActivePubky();
     let registeredOnStaging = false;
     let buyerPubky = '';
     if (copied) {
       const record = await describePubky(copied);
-      await logPubkyRecord(record, 'J4 buyer');
+      await logPubkyRecord(record, 'buyer');
       buyerPubky = record.pubky;
       registeredOnStaging = record.onStagingHomeserver && record.hasProfile;
     }
 
-    console.log('J4 step 4: sign the buyer in, or sign them up when staging has no profile');
+    console.log('buyer purchase step 4: sign the buyer in, or sign them up when staging has no profile');
     cleanup.buyer = await cleanup.seller.browser.newContext({
       viewport: { width: 1280, height: 900 },
       httpCredentials: { username: env.basicAuthUser, password: env.basicAuthPass },
@@ -170,16 +170,16 @@ describe('J4 buyer purchase approved in Bitkit', () => {
     await cleanup.buyer.addInitScript(clipboardInitScript);
     const buyer = await cleanup.buyer.newPage();
     if (!registeredOnStaging) {
-      console.log('J4 buyer: no staging homeserver profile. Signing up with SMS.');
-      await signUpPubkyWithSms(buyer, env, title, 'J4 buyer');
+      console.log('buyer: no staging homeserver profile. Signing up with SMS.');
+      await signUpPubkyWithSms(buyer, env, title, 'buyer');
     } else {
       try {
-        await signInPubkyWithBitkit(buyer, title, 'J4 buyer', { allowSignup: false });
+        await signInPubkyWithBitkit(buyer, title, 'buyer', { allowSignup: false });
       } catch (error) {
         const message = error instanceof Error ? error.message : 'unknown error';
         if (message.includes('Authorizing')) {
           console.error(
-            `J4 known failure: buyer pubky ${buyerPubky} is on the staging homeserver with a profile, but Bitkit stays on Authorizing and the web stays on /sign-in.`,
+            `buyer purchase known failure: buyer pubky ${buyerPubky} is on the staging homeserver with a profile, but Bitkit stays on Authorizing and the web stays on /sign-in.`,
           );
           this.skip();
           return;
@@ -188,42 +188,42 @@ describe('J4 buyer purchase approved in Bitkit', () => {
       }
     }
 
-    console.log('J4 step 5: checkout with Bitkit');
+    console.log('buyer purchase step 5: checkout with Bitkit');
     await payForListing(buyer, env.pubkyAppBaseUrl, listing.listingPath, title);
     const stepLimit = paymentStepTimeoutMs();
     let paidWatch = beginPaymentWindow();
     let buyerPaid = await orderShowsPaid(buyer, env.pubkyAppBaseUrl, title, stepLimit);
-    if (buyerPaid) recordOrderStep('J4 order paid', paidWatch);
-    else recordOrderStep('J4 order not paid yet', paidWatch);
+    if (buyerPaid) recordOrderStep('buyer purchase order paid', paidWatch);
+    else recordOrderStep('buyer purchase order not paid yet', paidWatch);
     await minePurchaseConfirmations();
 
     if (!buyerPaid) {
       console.log(
-        'J4: the order was not paid after one Bitkit payment. Paying again. pubky/locks#105 describes a second payment when more than one device is involved.',
+        'buyer purchase: the order was not paid after one Bitkit payment. Paying again. pubky/locks#105 describes a second payment when more than one device is involved.',
       );
       await payForListing(buyer, env.pubkyAppBaseUrl, listing.listingPath, title);
       paidWatch = beginPaymentWindow();
       buyerPaid = await orderShowsPaid(buyer, env.pubkyAppBaseUrl, title, stepLimit);
-      recordOrderStep(buyerPaid ? 'J4 order paid' : 'J4 order not paid yet', paidWatch);
+      recordOrderStep(buyerPaid ? 'buyer purchase order paid' : 'buyer purchase order not paid yet', paidWatch);
       await minePurchaseConfirmations();
     }
     if (!buyerPaid) {
       const excerpt = await ordersExcerpt(buyer);
       throw new Error(`Buyer orders did not show the listing as paid. Page said: ${excerpt}`);
     }
-    console.log('J4 step 5: buyer orders show the listing as paid');
+    console.log('buyer purchase step 5: buyer orders show the listing as paid');
     await revealDigitalDeliveryText(buyer, title, 'Delivered by pubky-e2e.');
-    console.log('J4 step 5: buyer opened the digital delivery text');
+    console.log('buyer purchase step 5: buyer opened the digital delivery text');
 
-    console.log('J4 step 6: seller orders show the listing as paid');
+    console.log('buyer purchase step 6: seller orders show the listing as paid');
     const sellerWatch = beginPaymentWindow();
     const sellerPaid = await orderShowsPaid(cleanup.seller.page, env.pubkyAppBaseUrl, title, stepLimit);
-    recordOrderStep(sellerPaid ? 'J4 seller order paid' : 'J4 seller order not paid', sellerWatch);
+    recordOrderStep(sellerPaid ? 'buyer purchase seller order paid' : 'buyer purchase seller order not paid', sellerWatch);
     if (!sellerPaid) {
       const excerpt = await ordersExcerpt(cleanup.seller.page);
       throw new Error(`Seller orders did not show the listing as paid. Page said: ${excerpt}`);
     }
-    console.log(`J4 step 6: seller orders show the listing as paid (${Math.round((Date.now() - started) / 1000)}s)`);
-    console.log(`J4: price was ${LISTING_SATS} sats. Buyer minimum funded balance was ${BUYER_MINIMUM_SATS} sats.`);
+    console.log(`buyer purchase step 6: seller orders show the listing as paid (${Math.round((Date.now() - started) / 1000)}s)`);
+    console.log(`buyer purchase: price was ${LISTING_SATS} sats. Buyer minimum funded balance was ${BUYER_MINIMUM_SATS} sats.`);
   });
 });

@@ -58,7 +58,7 @@ export const config: WebdriverIO.Config = {
   reporters: ['spec'],
   mochaOpts: {
     ui: 'bdd',
-    // Each payment step can wait up to five minutes, and J4 has several of them.
+    // Each payment step can wait up to five minutes, and the buyer purchase has several of them.
     timeout: 70 * 60 * 1000,
   },
   onPrepare: () => {

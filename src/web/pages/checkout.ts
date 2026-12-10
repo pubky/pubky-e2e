@@ -60,7 +60,7 @@ export async function beginBitkitCheckout(page: Page, baseUrl: string, listingPa
   }
   await pay.click();
   checkoutPayClickedAt = Date.now();
-  console.log(`J4: checkout pay clicked at ${new Date(checkoutPayClickedAt).toISOString()}.`);
+  console.log(`buyer purchase: checkout pay clicked at ${new Date(checkoutPayClickedAt).toISOString()}.`);
   return undefined;
 }
 
@@ -87,7 +87,7 @@ export async function revealDigitalDeliveryText(page: Page, title: string, expec
   }
   if (!(await reveal.first().isVisible().catch(() => false))) {
     const excerpt = (await frameText(page)).slice(0, 300);
-    console.log(`J4: Reveal text was not on the paid orders page. Orders said: ${excerpt}`);
+    console.log(`buyer purchase: Reveal text was not on the paid orders page. Orders said: ${excerpt}`);
     return;
   }
   const count = await reveal.count();
