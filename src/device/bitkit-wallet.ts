@@ -69,9 +69,50 @@ export async function revealWalletHome(timeoutMs = 20_000): Promise<boolean> {
   return homeShown();
 }
 
+function moneyTexts(xml: string): string[] {
+  const found: string[] = [];
+  for (const match of xml.matchAll(/text="([^"]+)"[^>]*resource-id="MoneyText"/g)) {
+    if (match[1]) found.push(match[1]);
+  }
+  return found;
+}
+
+/**
+ * Records a Received Bitcoin sheet. Bitkit shows it for a mempool receive whose seen flag
+ * was not restored. Confirmed receives should stay silent, so the warning says which it looked like.
+ */
+function warnReceivedBitcoinSheet(before: string, after: string): void {
+  const flagged = globalThis as { __pubkyReceivedSheetWarned?: boolean };
+  if (flagged.__pubkyReceivedSheetWarned) return;
+  flagged.__pubkyReceivedSheetWarned = true;
+  const amounts = moneyTexts(before);
+  const amount = amounts.length > 0 ? amounts.join(' / ') : 'unknown';
+  const confirms = /confirms in/i.test(before) || /confirms in/i.test(after);
+  const activity = /ActivityShort|ActivitySavings/.test(before) || /ActivityShort|ActivitySavings/.test(after);
+  const looked = confirms ? 'showed Confirms in' : activity ? 'did not show Confirms in' : 'was not in the tree';
+  const line = `Received Bitcoin sheet during restore. Amount ${amount}. Activity row ${looked}.`;
+  console.log(`::warning title=Received Bitcoin sheet::${line}`);
+  const summary = process.env.GITHUB_STEP_SUMMARY;
+  if (summary) fs.appendFileSync(summary, `- ${line}\n`);
+  const directory = path.resolve('artifacts', 'restore');
+  fs.mkdirSync(directory, { recursive: true });
+  fs.appendFileSync(path.join(directory, 'received-sheet.txt'), `${line}\n`);
+}
+
+async function dismissReceivedBitcoinSheet(before: string): Promise<void> {
+  await elementById('ReceivedTransactionButton').click();
+  await driver.pause(600);
+  warnReceivedBitcoinSheet(before, await pageSource());
+  console.log('Bitkit sheet dismissed: ReceivedTransactionButton');
+}
+
 async function dismissFromSource(xml: string): Promise<string | undefined> {
   for (const id of SHEET_CLICKS) {
     if (!sourceHas(xml, id) || !(await shown(id))) continue;
+    if (id === 'ReceivedTransactionButton') {
+      await dismissReceivedBitcoinSheet(xml);
+      return id;
+    }
     await elementById(id).click();
     console.log(`Bitkit sheet dismissed: ${id}`);
     return id;
@@ -110,7 +151,7 @@ function restoreExcerpt(text: string): string[] {
     .split('\n')
     .map((line) => line.replace(/\s+/g, ' ').trim().slice(0, 220))
     .filter((line) => line.length > 0 && RESTORE_LOG.test(line))
-    .filter((line) => !/privatekey|mnemonic|pubkyauth|authorization/i.test(line))
+    .filter((line) => !/privatekey|mnemonic|pubkyauth|authorization|httprelay|inbox\/|secret=/i.test(line))
     .filter((line) => !/[A-Za-z0-9+/=]{40,}/.test(line))
     .slice(0, 40);
 }

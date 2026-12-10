@@ -54,6 +54,7 @@ jobs:
       STAGING_SMS_NUMBER: ${{ secrets.STAGING_SMS_NUMBER }}
       STAGING_SMS_CODE: ${{ secrets.STAGING_SMS_CODE }}
       BITKIT_SELLER_SEED: ${{ secrets.BITKIT_SELLER_SEED }}
+      BLOCKTANK_REGTEST_AUTH: ${{ secrets.BLOCKTANK_REGTEST_AUTH }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
@@ -192,6 +193,7 @@ jobs:
             set -euo pipefail
             bash scripts/verify-emulator-egress.sh
             bash scripts/hide-android-navigation.sh
+            npx tsx scripts/mine-regtest-blocks.ts 2
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[23]' }}
@@ -212,6 +214,7 @@ jobs:
             set -euo pipefail
             bash scripts/verify-emulator-egress.sh
             bash scripts/hide-android-navigation.sh
+            npx tsx scripts/mine-regtest-blocks.ts 2
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[23]' }}
