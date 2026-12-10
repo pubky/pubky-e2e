@@ -31,6 +31,7 @@ permissions:
 # One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
 # Stability sample 3.
 # One emulator. The same seeds must not restore on two devices at once.
+# The buyer purchase is confirmed by a second first-attempt run.
 concurrency:
   group: e2e-android-bitkit-seeds
   cancel-in-progress: false
