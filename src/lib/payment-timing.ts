@@ -1,4 +1,4 @@
-import { notePaymentMilestone } from './videos';
+import { logStepPass, notePaymentMilestone } from './videos';
 
 /**
  * A payment step may take minutes. Five minutes is enough for several Paykit inbox polls
@@ -24,7 +24,5 @@ export function recordPaymentStep(
   const stepMs = Date.now() - stepStartedAtMs;
   const offsetMs = Date.now() - originMs;
   notePaymentMilestone(name, offsetMs, stepMs, excerpt);
-  const seconds = Math.max(1, Math.ceil(stepMs / 1000));
-  const fromStart = Math.max(0, Math.ceil(offsetMs / 1000));
-  console.log(`${name}: ${seconds}s in this step, ${fromStart}s from the start of the wait.`);
+  logStepPass(name, stepMs, `from start ${Math.max(0, Math.ceil(offsetMs / 1000))}s`);
 }

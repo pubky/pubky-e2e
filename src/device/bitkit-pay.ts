@@ -36,10 +36,10 @@ async function readOnchainBalance(): Promise<number> {
  */
 export async function ensureBuyerOnchainBalance(minimumSats: number): Promise<void> {
   let balance = await readOnchainBalance();
-  console.log(`buyer purchase: buyer on-chain balance is ${balance} sats. The purchase needs ${minimumSats} sats.`);
+  console.log(`buyer: on-chain balance is ${balance} sats. The purchase needs ${minimumSats} sats.`);
   if (balance >= minimumSats) return;
 
-  console.log('buyer purchase: balance is below the purchase. Depositing with Blocktank regtest and mining 1 block.');
+  console.log('buyer: balance is below the purchase. Depositing with Blocktank regtest and mining 1 block.');
   const address = await getReceiveAddress('bitcoin');
   await swipeFullScreen('down');
   const amount = Math.max(minimumSats, 50_000);
@@ -54,7 +54,7 @@ export async function ensureBuyerOnchainBalance(minimumSats: number): Promise<vo
       balance = 0;
     }
     if (balance >= minimumSats) {
-      console.log(`buyer purchase: buyer on-chain balance is ${balance} sats after the deposit.`);
+      console.log(`buyer: on-chain balance is ${balance} sats after the deposit.`);
       return;
     }
     await driver.pause(3_000);
@@ -113,7 +113,7 @@ function visiblePaymentControls(xml: string): string {
 
 async function notePaymentScreen(label: string): Promise<void> {
   const xml = await screenXml();
-  console.log(`buyer purchase: ${new Date().toISOString()} ${label}. On screen: ${visiblePaymentControls(xml)}.`);
+  console.log(`buyer: ${new Date().toISOString()} ${label}. On screen: ${visiblePaymentControls(xml)}.`);
 }
 
 async function paymentRequestVisible(): Promise<boolean> {
@@ -133,7 +133,7 @@ async function paymentRequestVisible(): Promise<boolean> {
 export async function completeBitkitPayment(): Promise<void> {
   const origin = checkoutOrigin();
   clearBitkitLogcat();
-  console.log(`buyer purchase: ${new Date().toISOString()} waiting for the payment request. No refresh gesture is used.`);
+  console.log(`buyer: ${new Date().toISOString()} waiting for the payment request. No refresh gesture is used.`);
   const requestStarted = Date.now();
   const requestDeadline = requestStarted + paymentStepTimeoutMs();
   let tappedDetailsPay = false;
@@ -141,7 +141,7 @@ export async function completeBitkitPayment(): Promise<void> {
   let nextNote = requestStarted + 30_000;
   while (Date.now() < requestDeadline) {
     if (await paymentRequestVisible()) {
-      finishPaymentStep('buyer purchase payment request visible', origin, requestStarted);
+      finishPaymentStep('buyer: payment request visible', origin, requestStarted);
       break;
     }
     if (Date.now() >= nextNote) {
@@ -150,12 +150,12 @@ export async function completeBitkitPayment(): Promise<void> {
     }
     if (await displayed('PubkyAuthAuthorize')) await pressAuthorizeUntilDismissed();
     const sheet = await dismissOneBlockingSheet();
-    if (sheet) console.log(`buyer purchase: a sheet was covering the payment: ${sheet}`);
+    if (sheet) console.log(`buyer: a sheet was covering the payment: ${sheet}`);
     await driver.pause(1_000);
   }
   if (!(await paymentRequestVisible())) {
     await notePaymentScreen('payment request was not visible');
-    savePaymentWindowLogcat('buyer purchase payment request missing');
+    savePaymentWindowLogcat('buyer: payment request missing');
     throw new Error('Bitkit did not show a payment request within the step limit after checkout.');
   }
 
@@ -164,7 +164,7 @@ export async function completeBitkitPayment(): Promise<void> {
   let nextSliderNote = sliderStarted + 30_000;
   while (Date.now() < sliderDeadline) {
     if (await grabReady()) {
-      finishPaymentStep('buyer purchase slider enabled', origin, sliderStarted);
+      finishPaymentStep('buyer: slider enabled', origin, sliderStarted);
       break;
     }
     if (Date.now() >= nextSliderNote) {
@@ -178,24 +178,24 @@ export async function completeBitkitPayment(): Promise<void> {
     if (!tappedDetailsPay && (await displayed('PaymentRequestDetailsPay'))) {
       await tap('PaymentRequestDetailsPay');
       tappedDetailsPay = true;
-      console.log('buyer purchase: tapped Pay on the request details. That control was already on screen.');
+      console.log('buyer: tapped Pay on the request details. That control was already on screen.');
     } else if (!tappedListPay && (await clickSelector('android=new UiSelector().resourceIdMatches("PaymentRequestPay-.*")'))) {
       tappedListPay = true;
-      console.log('buyer purchase: tapped Pay on a request that was already on screen.');
+      console.log('buyer: tapped Pay on a request that was already on screen.');
     }
     const sheet = await dismissOneBlockingSheet();
-    if (sheet) console.log(`buyer purchase: a sheet was covering the payment: ${sheet}`);
+    if (sheet) console.log(`buyer: a sheet was covering the payment: ${sheet}`);
     await driver.pause(1_000);
   }
   if (!(await grabReady())) {
     await notePaymentScreen('slider stayed disabled');
-    savePaymentWindowLogcat('buyer purchase slider missing');
+    savePaymentWindowLogcat('buyer: slider missing');
     throw new Error('Bitkit showed a payment request, but the slider did not become active within the step limit.');
   }
 
   const slideStarted = Date.now();
   await dragOnElement('GRAB', 'right', 0.95);
-  finishPaymentStep('buyer purchase slide done', origin, slideStarted);
+  finishPaymentStep('buyer: slide done', origin, slideStarted);
 
   const successStarted = Date.now();
   const successDeadline = successStarted + paymentStepTimeoutMs();
@@ -203,18 +203,18 @@ export async function completeBitkitPayment(): Promise<void> {
   while (Date.now() < successDeadline) {
     if (await displayed('SendSuccess')) {
       if (await displayed('Close')) await tap('Close');
-      finishPaymentStep('buyer purchase Bitkit success', origin, successStarted);
+      finishPaymentStep('buyer: Bitkit success', origin, successStarted);
       return;
     }
     if (swipes < 3 && (await grabReady()) && Date.now() - slideStarted > swipes * 20_000) {
       await dragOnElement('GRAB', 'right', 0.95);
       swipes += 1;
-      console.log(`buyer purchase: swiped the slider again (${swipes} of 3).`);
+      console.log(`buyer: swiped the slider again (${swipes} of 3).`);
     }
     await driver.pause(1_000);
   }
   await notePaymentScreen('SendSuccess was not visible');
-  savePaymentWindowLogcat('buyer purchase success missing');
+  savePaymentWindowLogcat('buyer: success missing');
   throw new Error('Bitkit did not show SendSuccess within the step limit after the slide.');
 }
 
@@ -256,28 +256,28 @@ export async function minePurchaseConfirmations(): Promise<void> {
   clearBitkitLogcat();
   const deadline = started + paymentStepTimeoutMs();
   const mined = await mineRegtestBlocks(2);
-  console.log(`buyer purchase: mined ${mined.count} blocks after payment (HTTP ${mined.status}).`);
+  console.log(`buyer: mined ${mined.count} blocks after payment (HTTP ${mined.status}).`);
   let pending: boolean | undefined;
   let extraMines = 0;
   while (Date.now() < deadline) {
     await driver.pause(4_000);
     pending = await activityStillUnconfirmed();
     if (pending === false) {
-      recordPaymentStep('buyer purchase tx confirmed', origin, started, savePaymentWindowLogcat('buyer purchase tx confirmed'));
-      console.log('buyer purchase: the activity row no longer says Confirms in.');
+      recordPaymentStep('buyer: tx confirmed', origin, started, savePaymentWindowLogcat('buyer: tx confirmed'));
+      console.log('buyer: the activity row no longer says Confirms in.');
       return;
     }
     if (pending === true && extraMines < 2) {
       extraMines += 1;
       const again = await mineRegtestBlocks(1);
-      console.log(`buyer purchase: activity still says Confirms in. Mined 1 more block (HTTP ${again.status}).`);
+      console.log(`buyer: activity still says Confirms in. Mined 1 more block (HTTP ${again.status}).`);
     }
   }
-  const name = pending === true ? 'buyer purchase tx still unconfirmed' : 'buyer purchase tx check inconclusive';
+  const name = pending === true ? 'buyer: tx still unconfirmed' : 'buyer: tx check inconclusive';
   recordPaymentStep(name, origin, started, savePaymentWindowLogcat(name));
   if (pending === true) {
-    warnPurchase('buyer purchase may still be unconfirmed. The activity row still says Confirms in after the step limit.');
+    warnPurchase('buyer: may still be unconfirmed. The activity row still says Confirms in after the step limit.');
     return;
   }
-  warnPurchase('buyer purchase could not verify the purchase confirmed. No activity row was visible after the step limit.');
+  warnPurchase('buyer: could not verify the purchase confirmed. No activity row was visible after the step limit.');
 }
