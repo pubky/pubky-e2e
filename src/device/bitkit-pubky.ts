@@ -19,7 +19,7 @@ export async function copyActivePubky(): Promise<string | undefined> {
   const copy = elementById('ProfileCopy');
   const visible = await copy.waitForDisplayed({ timeout: 8_000 }).then(() => true).catch(() => false);
   if (!visible) {
-    console.log('J4 buyer: this wallet has no pubky profile to copy.');
+    console.log('buyer purchase: this wallet has no pubky profile to copy.');
     await leaveProfile();
     return undefined;
   }

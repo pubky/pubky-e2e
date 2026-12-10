@@ -159,7 +159,7 @@ function reportPayments(): void {
   write('## Payment steps');
   write('');
   write(
-    `J4 payment steps are timed from the checkout Pay click. A receiving step is timed from the start of the sell-page wait. A step over ${thresholdSeconds}s is slow and still passes. The test does not background Bitkit, pull to refresh, or open the payment bell. It taps Continue or Pay only when that control is already on screen, swipes the slider (up to 3 times), and opens activity to read whether the row still says Confirms in.`,
+    `Buyer purchase payment steps are timed from the checkout Pay click. A receiving step is timed from the start of the sell-page wait. A step over ${thresholdSeconds}s is slow and still passes. The test does not background Bitkit, pull to refresh, or open the payment bell. It taps Continue or Pay only when that control is already on screen, swipes the slider (up to 3 times), and opens activity to read whether the row still says Confirms in.`,
   );
   write('');
   const receiving = steps.filter((step) => /receiving/i.test(step.name));
