@@ -9,6 +9,7 @@
     "spike": "tsx --tsconfig tsconfig.wdio.json scripts/spike-import.ts",
     "videos:redact": "tsx scripts/redact-videos.ts",
     "videos:combine": "tsx scripts/combine-videos.ts",
+    "videos:check": "tsx scripts/check-combined-videos.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
   },

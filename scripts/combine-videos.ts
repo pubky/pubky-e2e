@@ -3,9 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 /**
- * Builds artifacts/videos/<spec>/combined.mp4 from the browser and Android recordings.
- * A missing or empty input, or an ffmpeg failure, is a warning. The process still exits 0
- * so a recording problem does not fail a test job that already finished.
+ * Builds artifacts/videos/<spec>/<spec>.mp4 from the browser and Android recordings.
+ * A missing input is reported by videos:check, which fails the job.
  */
 
 const FONT_CANDIDATES = [
@@ -141,14 +140,14 @@ function combineSpec(directory: string): void {
     return `[0:v]${left}[left];[1:v]${right}[right];[left][right]hstack=inputs=2[v]`;
   };
 
-  const output = path.join(directory, 'combined.mp4');
+  const output = path.join(directory, `${path.basename(directory)}.mp4`);
   let wrote = runFfmpeg(browserFile, androidFile, output, filterFor(Boolean(font)));
   if (!wrote && font) {
     warn(`Labels failed for ${directory}. Retrying without them.`);
     wrote = runFfmpeg(browserFile, androidFile, output, filterFor(false));
   }
   if (!wrote) {
-    warn(`combined.mp4 was not written for ${directory}.`);
+    warn(`${path.basename(output)} was not written for ${directory}.`);
     return;
   }
   console.log(`Wrote ${output} (${fs.statSync(output).size} bytes).`);

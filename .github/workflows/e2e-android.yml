@@ -10,7 +10,7 @@ on:
       grep:
         description: "Mocha grep"
         required: false
-        default: "@j[23]"
+        default: "Bitkit"
         type: string
   pull_request:
     paths:
@@ -30,7 +30,7 @@ permissions:
 
 # One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
 # Stability sample 3.
-# Third J2 and J3 pass.
+# One emulator. The same seeds must not restore on two devices at once.
 concurrency:
   group: e2e-android-bitkit-seeds
   cancel-in-progress: false
@@ -60,7 +60,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check J2 secrets
+      - name: Check signup secrets
         run: |
           set -euo pipefail
           missing=()
@@ -74,7 +74,7 @@ jobs:
             echo "No secret values are printed." >&2
             exit 1
           fi
-          echo "J2 secrets are set. Values are not printed."
+          echo "Signup secrets are set. Values are not printed."
 
       - name: Download Bitkit APK
         run: bash scripts/fetch-bitkit-apk.sh
@@ -177,7 +177,7 @@ jobs:
           disable-animations: false
           script: echo "Generated AVD snapshot for caching."
 
-      - name: Run J2
+      - name: Run Android tests
         id: j2
         continue-on-error: true
         timeout-minutes: 60
@@ -196,9 +196,9 @@ jobs:
             npx tsx scripts/mine-regtest-blocks.ts 2
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
-          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[23]' }}
+          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
 
-      - name: Rerun J2 once
+      - name: Rerun Android tests once
         id: j2_retry
         if: steps.j2.outcome == 'failure'
         timeout-minutes: 60
@@ -217,7 +217,7 @@ jobs:
             npx tsx scripts/mine-regtest-blocks.ts 2
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
-          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[23]' }}
+          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
 
       - name: Summarise attempts
         if: always()
@@ -245,6 +245,10 @@ jobs:
         if: always()
         run: npm run videos:combine
 
+      - name: Require combined videos
+        if: always()
+        run: npm run videos:check
+
       - name: Report slow pubky auth
         if: always()
         run: npx tsx scripts/report-auth-timing.ts
@@ -259,25 +263,74 @@ jobs:
           if-no-files-found: ignore
           retention-days: 5
 
-      - name: Upload videos
+      - name: Upload signup video
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-videos-${{ github.run_attempt }}
-          path: |
-            artifacts/videos/**/*.mp4
-            artifacts/videos/**/*.webm
-          if-no-files-found: warn
+          name: video-signup-sms-bitkit
+          path: artifacts/videos/signup-sms-bitkit/signup-sms-bitkit.mp4
+          if-no-files-found: ignore
           retention-days: 5
 
-      - name: Upload failure artefacts
+      - name: Upload seller listing video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-seller-listing-bitkit
+          path: artifacts/videos/seller-listing-bitkit/seller-listing-bitkit.mp4
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload buyer purchase video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-buyer-purchase-bitkit
+          path: artifacts/videos/buyer-purchase-bitkit/buyer-purchase-bitkit.mp4
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload signup debug
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-android-artefacts
+          name: debug-signup-sms-bitkit
           path: |
-            artifacts/**
-            !artifacts/**/*.mp4
-            !artifacts/**/*.webm
+            artifacts/videos/signup-sms-bitkit/**
+            !artifacts/videos/signup-sms-bitkit/signup-sms-bitkit.mp4
+            artifacts/web/**
+            artifacts/paykit/**
+            artifacts/restore/**
+            artifacts/device/**
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload seller listing debug
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-seller-listing-bitkit
+          path: |
+            artifacts/videos/seller-listing-bitkit/**
+            !artifacts/videos/seller-listing-bitkit/seller-listing-bitkit.mp4
+            artifacts/web/**
+            artifacts/paykit/**
+            artifacts/restore/**
+            artifacts/device/**
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload buyer purchase debug
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-buyer-purchase-bitkit
+          path: |
+            artifacts/videos/buyer-purchase-bitkit/**
+            !artifacts/videos/buyer-purchase-bitkit/buyer-purchase-bitkit.mp4
+            artifacts/web/**
+            artifacts/paykit/**
+            artifacts/restore/**
+            artifacts/device/**
           if-no-files-found: ignore
           retention-days: 5

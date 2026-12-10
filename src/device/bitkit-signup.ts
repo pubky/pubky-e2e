@@ -8,5 +8,5 @@ import { authorisePubkyLink } from './bitkit-auth';
 export async function authoriseSignupInBitkit(link: string, profileName: string, page?: Page): Promise<void> {
   // A new wallet usually opens Create Profile. Staging can also finish the grant
   // on the web profile step, so either result can continue.
-  await authorisePubkyLink(link, profileName, { page, journey: 'J2' });
+  await authorisePubkyLink(link, profileName, { page, journey: 'signup' });
 }

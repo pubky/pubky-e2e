@@ -14,8 +14,8 @@ import { copyProfilePublicKey, createHomePost } from '../../src/web/pages/home';
 import { startSignUp } from '../../src/web/pages/landing';
 import { chooseBitkit, copySignupGrant, finishOnboarding, submitSmsCode, waitForProfileStep } from '../../src/web/pages/onboarding';
 
-describe('J2 SMS sign-up approved in Bitkit', () => {
-  it('signs up on staging with SMS and Bitkit @j2', async () => {
+describe('SMS sign-up approved in Bitkit', () => {
+  it('signs up on staging with SMS and Bitkit', async () => {
     const env = requireJ2Env();
     const profileName = `e2e-${RUN_ID}`;
     const post = `Hello from E2E ${RUN_ID}`;
@@ -23,7 +23,7 @@ describe('J2 SMS sign-up approved in Bitkit', () => {
     let stopKeepAlive: (() => void) | undefined;
 
     try {
-      console.log('J2 step 1: reinstall Bitkit and finish wallet onboarding');
+      console.log('signup step 1: reinstall Bitkit and finish wallet onboarding');
       await reinstallApp();
       try {
         await completeOnboarding();
@@ -36,10 +36,10 @@ describe('J2 SMS sign-up approved in Bitkit', () => {
         const seedFile = path.resolve('artifacts', 'bitkit-seed.txt');
         fs.mkdirSync(path.dirname(seedFile), { recursive: true });
         fs.writeFileSync(seedFile, `${seed}\n`, { mode: 0o600 });
-        console.log('J2 step 1: seed written to artifacts/bitkit-seed.txt');
+        console.log('signup step 1: seed written to artifacts/bitkit-seed.txt');
       }
 
-      console.log('J2 step 2: open staging and start sign-up');
+      console.log('signup step 2: open staging and start sign-up');
       web = await launchStagingBrowser({
         baseUrl: env.pubkyAppBaseUrl,
         username: env.basicAuthUser,
@@ -49,21 +49,21 @@ describe('J2 SMS sign-up approved in Bitkit', () => {
       stopKeepAlive = keepAppiumAlive();
       await startSignUp(web.page, env.pubkyAppBaseUrl);
 
-      console.log('J2 step 3: submit SMS number and code');
+      console.log('signup step 3: submit SMS number and code');
       await submitSmsCode(web.page, env.smsNumber, env.smsCode);
 
-      console.log('J2 step 4: choose Bitkit on the install step');
+      console.log('signup step 4: choose Bitkit on the install step');
       await chooseBitkit(web.page);
 
-      console.log('J2 step 5: copy the signup_grant link');
+      console.log('signup step 5: copy the signup_grant link');
       const link = await copySignupGrant(web.page);
       stopKeepAlive();
       stopKeepAlive = undefined;
 
-      console.log('J2 step 6: approve the grant in Bitkit and save a profile');
+      console.log('signup step 6: approve the grant in Bitkit and save a profile');
       await authoriseSignupInBitkit(link, profileName, web.page);
 
-      console.log('J2 step 7: finish pubky-app onboarding through /home');
+      console.log('signup step 7: finish pubky-app onboarding through /home');
       stopKeepAlive = keepAppiumAlive();
       await waitForProfileStep(web.page);
       await finishOnboarding(web.page, profileName, `Signed up by pubky-e2e ${RUN_ID}`);
@@ -71,7 +71,7 @@ describe('J2 SMS sign-up approved in Bitkit', () => {
         throw new Error(`Expected /home after onboarding (path ${new URL(web.page.url()).pathname}).`);
       }
 
-      console.log('J2 step 8: post, then compare the pubky with Bitkit');
+      console.log('signup step 8: post, then compare the pubky with Bitkit');
       await createHomePost(web.page, post);
       const webPubky = await copyProfilePublicKey(web.page);
       stopKeepAlive();
@@ -80,7 +80,7 @@ describe('J2 SMS sign-up approved in Bitkit', () => {
       if (bitkitPubky !== webPubky) {
         throw new Error('Bitkit profile pubky does not match the pubky copied from pubky-app.');
       }
-      console.log('J2 step 8: pubky matched');
+      console.log('signup step 8: pubky matched');
     } finally {
       stopKeepAlive?.();
       if (web) {

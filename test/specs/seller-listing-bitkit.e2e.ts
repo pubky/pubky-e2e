@@ -22,7 +22,7 @@ function listingTitle(): string {
   return `e2e-${run}-${attempt}`;
 }
 
-describe('J3 seller listing approved in Bitkit', () => {
+describe('Seller listing approved in Bitkit', () => {
   after(async () => {
     const web = cleanup.web;
     if (!web) return;
@@ -33,9 +33,9 @@ describe('J3 seller listing approved in Bitkit', () => {
       if (cleanup.pubky && cleanup.title) {
         await deleteStaleListings(web.page, requireJ3Env().pubkyAppBaseUrl, cleanup.pubky, cleanup.title);
       }
-      console.log('J3 cleanup: listing delete attempted');
+      console.log('seller listing cleanup: listing delete attempted');
     } catch (error) {
-      console.warn(`J3 cleanup skipped: ${error instanceof Error ? error.message : 'unknown error'}`);
+      console.warn(`seller listing cleanup skipped: ${error instanceof Error ? error.message : 'unknown error'}`);
     } finally {
       try {
         await web.saveArtefacts(path.resolve('artifacts', 'web'));
@@ -46,7 +46,7 @@ describe('J3 seller listing approved in Bitkit', () => {
     }
   });
 
-  it('lists a regtest item as the seller wallet @j3', async function () {
+  it('lists a regtest item as the seller wallet', async function () {
     const skip = process.env.J3_SKIP_REASON?.trim();
     if (skip) {
       console.warn(skip);
@@ -54,7 +54,7 @@ describe('J3 seller listing approved in Bitkit', () => {
       return;
     }
     const country = await fetchShopCountry();
-    console.log(`J3: shop client-region ${country || 'unread'}`);
+    console.log(`seller listing: shop client-region ${country || 'unread'}`);
     const blocked = sellingBlockReason(country, 'Shop client-region');
     if (blocked) throw new Error(blocked);
 
@@ -62,19 +62,19 @@ describe('J3 seller listing approved in Bitkit', () => {
     const title = listingTitle();
     cleanup.title = title;
 
-    console.log('J3 step 1: restore the seller wallet');
+    console.log('seller listing step 1: restore the seller wallet');
     await restoreWalletFromSeed(env.sellerSeed);
 
-    console.log('J3 step 2: sign in on staging with Bitkit');
+    console.log('seller listing step 2: sign in on staging with Bitkit');
     cleanup.web = await launchStagingBrowser({
       baseUrl: env.pubkyAppBaseUrl,
       username: env.basicAuthUser,
       password: env.basicAuthPass,
       recordVideoTo: currentRecording(),
     });
-    const published = await signInSellerAndPublish(cleanup.web, title, 'J3');
+    const published = await signInSellerAndPublish(cleanup.web, title, 'seller listing');
     cleanup.listingPath = published.listingPath;
     cleanup.pubky = published.sellerPubky;
-    console.log('J3 step 4: listing is visible without the seller session');
+    console.log('seller listing step 4: listing is visible without the seller session');
   });
 });

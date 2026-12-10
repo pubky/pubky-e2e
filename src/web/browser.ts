@@ -40,7 +40,7 @@ export async function launchStagingBrowser(options: {
   baseUrl: string;
   username: string;
   password: string;
-  /** When set, the context records a 1280x720 video flushed to this file on close. */
+  /** When set, the context records a 960x540 video flushed to this file on close. */
   recordVideoTo?: { directory: string; browserFile: string };
 }): Promise<StagingBrowser> {
   const browser = await chromium.launch({ headless: process.env.HEADED !== '1' });
@@ -57,7 +57,7 @@ export async function launchStagingBrowser(options: {
     },
     permissions: ['clipboard-read', 'clipboard-write'],
     ...(videoScratch
-      ? { recordVideo: { dir: videoScratch, size: { width: 1280, height: 720 } } }
+      ? { recordVideo: { dir: videoScratch, size: { width: 960, height: 540 } } }
       : {}),
   });
   if (options.recordVideoTo) noteBrowserRecordingStart(Date.now());
