@@ -40,7 +40,7 @@ async function shopVisibleText(page: Page): Promise<string> {
   return parts.join(' ').replace(/\s+/g, ' ').trim();
 }
 
-async function bitcoinStatusText(page: Page): Promise<string> {
+export async function bitcoinReceivingStatus(page: Page): Promise<string> {
   const bitcoin = shopFrame(page).locator('[data-testid="payment-method-status-bitcoin"]');
   if (!(await bitcoin.isVisible().catch(() => false))) return '';
   return (await bitcoin.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().toLowerCase();
@@ -83,7 +83,7 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     );
   }
 
-  const status = await bitcoinStatusText(page);
+  const status = await bitcoinReceivingStatus(page);
   if (status.includes('connected')) {
     console.log('Shop Bitcoin method is already connected.');
     return 'already';
@@ -98,7 +98,7 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     const deadline = Date.now() + 45_000;
     let openedConnect = false;
     while (Date.now() < deadline) {
-      if ((await bitcoinStatusText(page)).includes('connected')) {
+      if ((await bitcoinReceivingStatus(page)).includes('connected')) {
         console.log('Shop Bitcoin method connected after Enable selling.');
         return 'already';
       }
@@ -125,7 +125,7 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
       }
       await page.waitForTimeout(500);
     }
-    if ((await bitcoinStatusText(page)).includes('connected')) return 'already';
+    if ((await bitcoinReceivingStatus(page)).includes('connected')) return 'already';
     if (await frameHasApprovalLink(page)) return 'needs-approval';
     const after = await shopVisibleText(page);
     console.log(`Shop settings after Enable selling: ${after.slice(0, 300)}`);
@@ -178,6 +178,16 @@ async function chooseDigitalDelivery(frame: FrameLocator): Promise<void> {
     }
     await ship.uncheck();
   }
+}
+
+/** The sell page's own block, which lags the settings pill while Paykit is still publishing. */
+export async function listingPublishBlock(page: Page): Promise<'no-method' | 'paykit-unreachable' | undefined> {
+  const frame = shopFrame(page);
+  const outage = frame.getByText(/paykit is temporarily unreachable/i);
+  const blocked = frame.getByText(/configure a payment method before publishing/i);
+  if (await outage.isVisible().catch(() => false)) return 'paykit-unreachable';
+  if (await blocked.isVisible().catch(() => false)) return 'no-method';
+  return undefined;
 }
 
 export async function publishListing(page: Page, title: string): Promise<void> {

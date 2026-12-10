@@ -5,7 +5,16 @@ import { keepAppiumAlive } from '../lib/session';
 import type { StagingBrowser } from '../web/browser';
 import { startSignUp } from '../web/pages/landing';
 import { chooseBitkit, copySignupGrant, finishOnboarding, submitSmsCode, waitForProfileStep } from '../web/pages/onboarding';
-import { copyShopAuthLink, enableShopReceiving, openShopPath, publishListing, saveDigitalDeliveryText, shopFrame } from '../web/pages/shop';
+import {
+  bitcoinReceivingStatus,
+  copyShopAuthLink,
+  enableShopReceiving,
+  listingPublishBlock,
+  openShopPath,
+  publishListing,
+  saveDigitalDeliveryText,
+  shopFrame,
+} from '../web/pages/shop';
 import { copySignInGrant, openSignIn } from '../web/pages/signin';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -148,6 +157,39 @@ export async function signInSellerAndPublish(
       await authorisePubkyLink(claim, title, { page: web.page, journey: `${logPrefix} shop` });
       stopKeepAlive = keepAppiumAlive();
       await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
+    }
+
+    console.log(`${logPrefix}: wait until the sell page accepts a payment method`);
+    const sellDeadline = Date.now() + 90_000;
+    let sellReady = false;
+    while (Date.now() < sellDeadline) {
+      await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/sell');
+      const block = await listingPublishBlock(web.page);
+      console.log(`${logPrefix}: ${new Date().toISOString()} sell page ${block ?? 'ready'}`);
+      if (!block) {
+        sellReady = true;
+        break;
+      }
+      if (block === 'paykit-unreachable') {
+        await web.page.waitForTimeout(3_000);
+        continue;
+      }
+      await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
+      const status = await bitcoinReceivingStatus(web.page);
+      console.log(`${logPrefix}: bitcoin status "${status || 'hidden'}"`);
+      if (!status.includes('connected')) {
+        try {
+          const receiving = await enableShopReceiving(web.page);
+          console.log(`${logPrefix}: receiving step returned ${receiving}`);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'receiving step failed';
+          console.log(`${logPrefix}: ${message}`);
+        }
+      }
+      await web.page.waitForTimeout(2_000);
+    }
+    if (!sellReady) {
+      throw new Error(`${logPrefix}: the sell page still requires a payment method.`);
     }
 
     console.log(`${logPrefix}: publish the listing`);

@@ -1,5 +1,6 @@
 import path from 'node:path';
-import type { BrowserContext, Page } from 'playwright-core';
+import type { BrowserContext, ConsoleMessage, Page, Request, Response } from 'playwright-core';
+import { safeTraceLine, safeTraceUrl, writePaykitTrace } from '../../src/lib/paykit-trace';
 import { authorisePubkyLink } from '../../src/device/bitkit-auth';
 import { completeBitkitPayment, ensureBuyerOnchainBalance, minePurchaseConfirmations } from '../../src/device/bitkit-pay';
 import { copyActivePubky, describePubky, logPubkyRecord } from '../../src/device/bitkit-pubky';
@@ -29,7 +30,41 @@ function listingTitle(): string {
   return `e2e-${run}-buy`;
 }
 
+function interestingCheckoutUrl(url: string): boolean {
+  if (/\.(js|css|png|svg|woff2?|ico)(\?|$)/i.test(url)) return false;
+  return /paykit|homeserver|httprelay|\/inbox|commerce|\/order|payment/i.test(url);
+}
+
+function watchCheckout(page: Page): () => void {
+  const lines: string[] = [];
+  const onRequest = (request: Request) => {
+    const url = safeTraceUrl(request.url());
+    if (!interestingCheckoutUrl(url)) return;
+    lines.push(`${new Date().toISOString()} >> ${request.method()} ${url}`);
+  };
+  const onResponse = (response: Response) => {
+    const url = safeTraceUrl(response.url());
+    if (!interestingCheckoutUrl(url)) return;
+    lines.push(`${new Date().toISOString()} << ${response.status()} ${url}`);
+  };
+  const onConsole = (message: ConsoleMessage) => {
+    const text = safeTraceLine(message.text());
+    if (!/paykit|payment|homeserver|inbox|error/i.test(text)) return;
+    lines.push(`${new Date().toISOString()} console ${message.type()} ${text}`);
+  };
+  page.on('request', onRequest);
+  page.on('response', onResponse);
+  page.on('console', onConsole);
+  return () => {
+    page.off('request', onRequest);
+    page.off('response', onResponse);
+    page.off('console', onConsole);
+    writePaykitTrace('web-checkout', lines);
+  };
+}
+
 async function payForListing(page: Page, baseUrl: string, listingPath: string, profileName: string): Promise<void> {
+  const stopTrace = watchCheckout(page);
   let stopKeepAlive: (() => void) | undefined;
   try {
     stopKeepAlive = keepAppiumAlive();
@@ -46,6 +81,7 @@ async function payForListing(page: Page, baseUrl: string, listingPath: string, p
     await completeBitkitPayment();
   } finally {
     stopKeepAlive?.();
+    stopTrace();
   }
 }
 
