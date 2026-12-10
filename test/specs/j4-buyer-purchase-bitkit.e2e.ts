@@ -12,7 +12,7 @@ import { RUN_ID } from '../../src/lib/run';
 import { keepAppiumAlive } from '../../src/lib/session';
 import { currentRecording } from '../../src/lib/videos';
 import { clipboardInitScript, launchStagingBrowser, type StagingBrowser } from '../../src/web/browser';
-import { beginBitkitCheckout, ordersExcerpt, orderShowsPaid } from '../../src/web/pages/checkout';
+import { beginBitkitCheckout, ordersExcerpt, orderShowsPaid, revealDigitalDeliveryText } from '../../src/web/pages/checkout';
 
 const LISTING_SATS = 1_500;
 const BUYER_MINIMUM_SATS = 20_000;
@@ -163,6 +163,8 @@ describe('J4 buyer purchase approved in Bitkit', () => {
       throw new Error(`Buyer orders did not show the listing as paid. Page said: ${excerpt}`);
     }
     console.log('J4 step 5: buyer orders show the listing as paid');
+    await revealDigitalDeliveryText(buyer, title, 'Delivered by pubky-e2e.');
+    console.log('J4 step 5: buyer opened the digital delivery text');
 
     console.log('J4 step 6: seller orders show the listing as paid');
     const sellerPaid = await orderShowsPaid(cleanup.seller.page, env.pubkyAppBaseUrl, title);

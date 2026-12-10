@@ -62,6 +62,21 @@ export async function beginBitkitCheckout(page: Page, baseUrl: string, listingPa
   return undefined;
 }
 
+/** Opens the buyer's digital delivery and checks the text the seller saved. */
+export async function revealDigitalDeliveryText(page: Page, title: string, expected: string): Promise<void> {
+  const frame = shopFrame(page);
+  const card = frame.locator('.scroll-mt-24').filter({ hasText: title }).first();
+  const reveal = card.getByRole('button', { name: /^reveal text$/i });
+  await reveal.waitFor({ state: 'visible', timeout: 30_000 });
+  await reveal.click();
+  const text = card.getByTestId('order-digital-text');
+  await text.waitFor({ state: 'visible', timeout: 30_000 });
+  const body = (await text.innerText()).replace(/\s+/g, ' ').trim();
+  if (!body.includes(expected)) {
+    throw new Error(`Digital delivery did not show the seller's text. It said: ${body.slice(0, 120)}`);
+  }
+}
+
 /** True when this signed-in shop shows the listing title next to a Paid status. */
 export async function orderShowsPaid(page: Page, baseUrl: string, title: string): Promise<boolean> {
   await openShopPath(page, baseUrl, '/shop/marketplace/orders');
