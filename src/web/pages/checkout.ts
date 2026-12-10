@@ -65,13 +65,35 @@ export async function beginBitkitCheckout(page: Page, baseUrl: string, listingPa
 /** Opens the buyer's digital delivery and checks the text the seller saved. */
 export async function revealDigitalDeliveryText(page: Page, title: string, expected: string): Promise<void> {
   const frame = shopFrame(page);
-  const card = frame.locator('.scroll-mt-24').filter({ hasText: title }).first();
-  const reveal = card.getByRole('button', { name: /^reveal text$/i });
-  await reveal.waitFor({ state: 'visible', timeout: 30_000 });
-  await reveal.click();
-  const text = card.getByTestId('order-digital-text');
-  await text.waitFor({ state: 'visible', timeout: 30_000 });
-  const body = (await text.innerText()).replace(/\s+/g, ' ').trim();
+  const reveal = frame.getByRole('button', { name: /reveal text/i });
+  const awaiting = frame.getByTestId('order-digital-awaiting-release');
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if (await reveal.first().isVisible().catch(() => false)) break;
+    if (await awaiting.first().isVisible().catch(() => false)) {
+      const note = (await awaiting.first().innerText()).replace(/\s+/g, ' ').trim();
+      throw new Error(`Digital delivery is waiting for the seller to release it. The order said: ${note}`);
+    }
+    await page.waitForTimeout(500);
+  }
+  if (!(await reveal.first().isVisible().catch(() => false))) {
+    const excerpt = (await frameText(page)).slice(0, 300);
+    throw new Error(`Digital delivery had no Reveal text button. Orders said: ${excerpt}`);
+  }
+  const count = await reveal.count();
+  let button = reveal.first();
+  for (let index = 0; index < count; index += 1) {
+    const candidate = reveal.nth(index);
+    const nearby = await candidate.locator('xpath=ancestor::*[contains(@class,"scroll-mt-24")][1]').innerText().catch(() => '');
+    if (nearby.includes(title)) {
+      button = candidate;
+      break;
+    }
+  }
+  await button.click();
+  const text = frame.getByTestId('order-digital-text');
+  await text.first().waitFor({ state: 'visible', timeout: 30_000 });
+  const body = (await text.first().innerText()).replace(/\s+/g, ' ').trim();
   if (!body.includes(expected)) {
     throw new Error(`Digital delivery did not show the seller's text. It said: ${body.slice(0, 120)}`);
   }
