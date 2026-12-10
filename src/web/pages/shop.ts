@@ -40,8 +40,10 @@ async function shopVisibleText(page: Page): Promise<string> {
   return parts.join(' ').replace(/\s+/g, ' ').trim();
 }
 
-function bitcoinIsConnected(text: string): boolean {
-  return /\bbitcoin\b/i.test(text) && /\bconnected\b/i.test(text);
+async function bitcoinStatusText(page: Page): Promise<string> {
+  const bitcoin = shopFrame(page).locator('[data-testid="payment-method-status-bitcoin"]');
+  if (!(await bitcoin.isVisible().catch(() => false))) return '';
+  return (await bitcoin.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 async function clientRegion(page: Page): Promise<string> {
@@ -81,17 +83,12 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     );
   }
 
-  if (await connected.isVisible().catch(() => false)) return 'already';
-  if (await bitcoin.isVisible().catch(() => false)) {
-    const label = (await bitcoin.innerText().catch(() => '')).toLowerCase();
-    if (label.includes('connected')) return 'already';
-  }
-  if (await connectedBadge.first().isVisible().catch(() => false)) return 'already';
-  const visible = await shopVisibleText(page);
-  if (bitcoinIsConnected(visible)) {
+  const status = await bitcoinStatusText(page);
+  if (status.includes('connected')) {
     console.log('Shop Bitcoin method is already connected.');
     return 'already';
   }
+  const visible = await shopVisibleText(page);
   console.log(`Shop settings excerpt: ${visible.slice(0, 300)}`);
 
   if (await selling.isVisible().catch(() => false)) {
@@ -101,7 +98,7 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     const deadline = Date.now() + 45_000;
     let openedConnect = false;
     while (Date.now() < deadline) {
-      if (bitcoinIsConnected(await shopVisibleText(page))) {
+      if ((await bitcoinStatusText(page)).includes('connected')) {
         console.log('Shop Bitcoin method connected after Enable selling.');
         return 'already';
       }
@@ -128,9 +125,9 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
       }
       await page.waitForTimeout(500);
     }
-    const after = await shopVisibleText(page);
-    if (bitcoinIsConnected(after)) return 'already';
+    if ((await bitcoinStatusText(page)).includes('connected')) return 'already';
     if (await frameHasApprovalLink(page)) return 'needs-approval';
+    const after = await shopVisibleText(page);
     console.log(`Shop settings after Enable selling: ${after.slice(0, 300)}`);
     throw new Error('Shop did not connect Bitcoin and did not show a Bitkit approval link.');
   }
