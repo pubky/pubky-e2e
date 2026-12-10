@@ -1,4 +1,5 @@
 import type { Page } from 'playwright-core';
+import logger from '@wdio/logger';
 import {
   confirmInputOnKeyboard,
   elementById,
@@ -295,7 +296,13 @@ export async function authorisePubkyLink(
   authWatch = undefined;
   pendingJourney = context?.journey ?? 'pubky';
   pendingPage = context?.page;
-  await enterAddressViaScanPrompt(link);
+  logger.setLevel('webdriver', 'silent');
+  logger.setMaskingPatterns(link);
+  try {
+    await enterAddressViaScanPrompt(link);
+  } finally {
+    logger.setLevel('webdriver', 'info');
+  }
   await swipeUntil('PubkySignupHomeserver', 12_000);
   await elementById('PubkyAuthAuthorize').waitForDisplayed({ timeout: 30_000 });
   await pressAuthorizeUntilDismissed();
