@@ -46,7 +46,6 @@ export const config: WebdriverIO.Config = {
       {
         args: {
           port: appiumPort,
-          allowInsecure: 'adb_shell',
         },
       },
     ],
