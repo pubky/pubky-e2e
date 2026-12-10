@@ -21,7 +21,7 @@ The Authorize control is no longer the failure. The emulator is switched to gest
 
 Seller restore failed when a Received Bitcoin sheet covered the balance. On run 48439258293 the timeout page source was `ReceivedTransactionButton` ("Excellent!") for 1,500 sats, not Move to Spark and not a spending-balance error. The restore wait now taps that button, and a short redacted `to.bitkit.dev` note is uploaded on every attempt. The latest J2 and J3 head passed on the first attempt. The note showed VSS restore, then LDK and Electrum. Firebase starts and reports that Google Play services are missing. Spark stays off: `BREEZ_API_KEY` and `BLOCKTANK_REGTEST_AUTH` are empty. A bare Appium `adb_shell` feature name made the server exit, so that flag is not set.
 
-J4 still fails the first attempt after restore. The payment sometimes stays behind `PaymentRequestsBell` on the widgets home. When the grab slider does appear, three swipes can leave it up without `SendSuccess`. The buyer Reveal text control was not visible on a paid orders page within 30s, so that assertion is not a stable check yet.
+J4 passed on the first attempt in run 48490423670 (3 passing, 18m 49s), including the buyer opening the delivery text. Earlier attempts failed when the suite opened the payment-request bell over the automatic slider, or when three swipes left the slider up without `SendSuccess`. The bell is no longer opened by the test. Two more first-attempt greens are still required before this is treated as stable.
 
 ## Next flows
 
