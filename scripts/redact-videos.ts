@@ -103,28 +103,11 @@ function findFont(): string | undefined {
   return FONT_CANDIDATES.find((candidate) => fs.existsSync(candidate));
 }
 
-function codecArgs(extension: string, keepTimestamps: boolean): string[] {
+function codecArgs(extension: string): string[] {
   if (extension === '.webm') {
     return ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '1M'];
   }
-  // Screen recordings are concatenated chunks. Passthrough keeps their timestamps,
-  // so a black window stays at the same moment and the file keeps its length.
-  const timing = keepTimestamps ? ['-fps_mode', 'passthrough'] : [];
-  return [...timing, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
-}
-
-function transcode(source: string, filter: string, destination: string, keepTimestamps: boolean): boolean {
-  const extension = path.extname(destination).toLowerCase();
-  const result = spawnSync(
-    'ffmpeg',
-    ['-y', '-i', source, '-vf', filter, '-an', ...codecArgs(extension, keepTimestamps), destination],
-    { encoding: 'utf8' },
-  );
-  if (result.status === 0 && fileOk(destination)) return true;
-  const detail = (result.stderr || result.stdout || '').trim().split('\n').slice(-6).join(' ');
-  warn(`ffmpeg could not write ${path.basename(destination)}. ${detail}`);
-  fs.rmSync(destination, { force: true });
-  return false;
+  return ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
 }
 
 function videoSize(file: string): { width: number; height: number } | undefined {
@@ -177,7 +160,7 @@ function cutFile(source: string, cuts: Cut[]): boolean {
   chains.push(`${pieces.join('')}concat=n=${pieces.length}:v=1:a=0[v]`);
   const result = spawnSync(
     'ffmpeg',
-    ['-y', '-i', source, '-filter_complex', chains.join(';'), '-map', '[v]', '-an', ...codecArgs(extension, false), temporary],
+    ['-y', '-i', source, '-filter_complex', chains.join(';'), '-map', '[v]', '-an', ...codecArgs(extension), temporary],
     { encoding: 'utf8' },
   );
   if (result.status !== 0 || !fileOk(temporary)) {

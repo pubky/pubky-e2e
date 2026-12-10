@@ -289,15 +289,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 5
 
-      - name: Upload seller listing video
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: video-seller-listing-bitkit
-          path: artifacts/videos/seller-listing-bitkit/seller-listing-bitkit.mp4
-          if-no-files-found: ignore
-          retention-days: 5
-
       - name: Upload marketplace video
         if: always()
         uses: actions/upload-artifact@v4
@@ -315,21 +306,6 @@ jobs:
           path: |
             artifacts/videos/signup-sms-bitkit/**
             !artifacts/videos/signup-sms-bitkit/signup-sms-bitkit.mp4
-            artifacts/web/**
-            artifacts/paykit/**
-            artifacts/restore/**
-            artifacts/device/**
-          if-no-files-found: ignore
-          retention-days: 5
-
-      - name: Upload seller listing debug
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: debug-seller-listing-bitkit
-          path: |
-            artifacts/videos/seller-listing-bitkit/**
-            !artifacts/videos/seller-listing-bitkit/seller-listing-bitkit.mp4
             artifacts/web/**
             artifacts/paykit/**
             artifacts/restore/**

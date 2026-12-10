@@ -193,17 +193,26 @@ function appendStepSummary(name: string, result: string, time: string, note: str
   fs.appendFileSync(summary, `| ${name} | ${result} | ${time} | ${safeNote} |\n`);
 }
 
+export function logStepPass(name: string, stepMs: number, detail = ''): void {
+  const seconds = Math.max(1, Math.ceil(stepMs / 1000));
+  const slow = stepMs > STEP_WARN_MS;
+  const note = detail.replace(/\s+/g, ' ').trim();
+  const suffix = `${slow ? ' WARN slow' : ''}${note ? `: ${note}` : ''}`;
+  console.log(`STEP ${name} PASS (${seconds}s)${suffix}`);
+  if (slow) console.log(`::warning::${name} took ${seconds}s (threshold 30s).`);
+  appendStepSummary(name, slow ? 'WARN slow' : 'PASS', `${seconds}s`, note || (slow ? 'over 30s' : ''));
+}
+
 /** One line in the log and one row in the job summary. A thrown error stays a failure. */
-export async function runStep<T>(name: string, action: () => Promise<T>): Promise<T> {
+export async function runStep<T>(
+  name: string,
+  action: () => Promise<T>,
+  noteFrom?: (result: T) => string,
+): Promise<T> {
   const started = Date.now();
   try {
     const result = await action();
-    const elapsed = Date.now() - started;
-    const seconds = Math.max(1, Math.ceil(elapsed / 1000));
-    const slow = elapsed > STEP_WARN_MS;
-    console.log(slow ? `STEP ${name} PASS (${seconds}s) WARN slow` : `STEP ${name} PASS (${seconds}s)`);
-    if (slow) console.log(`::warning::${name} took ${seconds}s (threshold 30s).`);
-    appendStepSummary(name, slow ? 'WARN slow' : 'PASS', `${seconds}s`, slow ? 'over 30s' : '');
+    logStepPass(name, Date.now() - started, noteFrom?.(result) ?? '');
     return result;
   } catch (error) {
     const seconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));
