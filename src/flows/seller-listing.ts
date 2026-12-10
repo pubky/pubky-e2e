@@ -172,6 +172,7 @@ async function waitForPaymentMethod(web: StagingBrowser, logPrefix: string): Pro
     console.log(`${logPrefix}: ${new Date().toISOString()} sell page ${block ?? 'ready'}`);
     if (!block) {
       sellReady = true;
+      lastStatus = await bitcoinReceivingStatus(web.page);
       break;
     }
     counts.set(block, (counts.get(block) ?? 0) + 1);

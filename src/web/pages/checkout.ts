@@ -6,9 +6,15 @@ async function frameText(page: Page): Promise<string> {
   return (await frame.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
 }
 
+function shopShows(page: Page, fragment: string): boolean {
+  if (page.url().includes(fragment)) return true;
+  return page.frames().some((frame) => frame.url().includes(fragment));
+}
+
 /**
  * Adds the listing and opens checkout with Bitcoin selected.
  * Returns a pubkyauth URL when the shop asks Bitkit to approve purchases first.
+ * The shop often moves inside its iframe, so the parent URL is not the only signal.
  */
 export async function beginBitkitCheckout(page: Page, baseUrl: string, listingPath: string): Promise<string | undefined> {
   await openShopPath(page, baseUrl, listingPath);
@@ -21,17 +27,46 @@ export async function beginBitkitCheckout(page: Page, baseUrl: string, listingPa
   }
   await buy.click();
 
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline && !page.url().includes('/marketplace/cart') && !page.url().includes('/marketplace/checkout')) {
-    await page.waitForTimeout(500);
-  }
-  if (!page.url().includes('/marketplace/checkout')) {
+  for (let attempt = 0; attempt < 2 && !shopShows(page, '/marketplace/checkout'); attempt += 1) {
+    const deadline = Date.now() + 45_000;
+    let clickedCartCheckout = false;
+    while (Date.now() < deadline && !shopShows(page, '/marketplace/checkout')) {
+      const cartCheckout = shopFrame(page).getByTestId('marketplace-cart-checkout');
+      if (await cartCheckout.isVisible().catch(() => false)) {
+        await cartCheckout.click();
+        clickedCartCheckout = true;
+        break;
+      }
+      if (shopShows(page, '/marketplace/cart')) break;
+      await page.waitForTimeout(500);
+    }
+    if (shopShows(page, '/marketplace/checkout') || clickedCartCheckout) break;
+    if (attempt === 0) {
+      console.log('buyer: checkout did not open after Buy. Opening the listing again.');
+      await openShopPath(page, baseUrl, listingPath);
+      const again = shopFrame(page).getByRole('button', { name: /^buy$/i });
+      await again.waitFor({ state: 'visible', timeout: 60_000 });
+      await again.click();
+      continue;
+    }
     await openShopPath(page, baseUrl, '/shop/marketplace/cart');
     const checkout = shopFrame(page).getByTestId('marketplace-cart-checkout');
-    await checkout.waitFor({ state: 'visible', timeout: 60_000 });
+    try {
+      await checkout.waitFor({ state: 'visible', timeout: 30_000 });
+    } catch {
+      const excerpt = (await frameText(page)).slice(0, 300);
+      throw new Error(`Cart has no checkout button. Page said: ${excerpt}`);
+    }
     await checkout.click();
   }
-  await page.waitForURL((url) => url.pathname.includes('/marketplace/checkout'), { timeout: 90_000 });
+  const checkoutDeadline = Date.now() + 90_000;
+  while (Date.now() < checkoutDeadline && !shopShows(page, '/marketplace/checkout')) {
+    await page.waitForTimeout(500);
+  }
+  if (!shopShows(page, '/marketplace/checkout')) {
+    const excerpt = (await frameText(page)).slice(0, 300);
+    throw new Error(`Checkout did not open. Page said: ${excerpt}`);
+  }
 
   const checkoutFrame = shopFrame(page);
   const paykit = checkoutFrame.getByTestId('marketplace-checkout-method-paykit');
