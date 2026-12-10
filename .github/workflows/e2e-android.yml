@@ -281,12 +281,12 @@ jobs:
           if-no-files-found: ignore
           retention-days: 5
 
-      - name: Upload buyer purchase video
+      - name: Upload marketplace video
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: video-buyer-purchase-bitkit
-          path: artifacts/videos/buyer-purchase-bitkit/buyer-purchase-bitkit.mp4
+          name: video-marketplace-sell-buy-bitkit
+          path: artifacts/videos/marketplace-sell-buy-bitkit/marketplace-sell-buy-bitkit.mp4
           if-no-files-found: ignore
           retention-days: 5
 
@@ -320,14 +320,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 5
 
-      - name: Upload buyer purchase debug
+      - name: Upload marketplace debug
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: debug-buyer-purchase-bitkit
+          name: debug-marketplace-sell-buy-bitkit
           path: |
-            artifacts/videos/buyer-purchase-bitkit/**
-            !artifacts/videos/buyer-purchase-bitkit/buyer-purchase-bitkit.mp4
+            artifacts/videos/marketplace-sell-buy-bitkit/**
+            !artifacts/videos/marketplace-sell-buy-bitkit/marketplace-sell-buy-bitkit.mp4
             artifacts/web/**
             artifacts/paykit/**
             artifacts/restore/**

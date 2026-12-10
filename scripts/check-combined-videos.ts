@@ -11,6 +11,7 @@ type Timing = {
   androidStartedAtMs?: number;
   browser?: string;
   android?: string;
+  browserSegments?: Array<{ file: string }>;
 };
 
 function fileOk(file: string): boolean {
@@ -47,7 +48,14 @@ function main(): void {
     if (androidStarted && !fileOk(androidFile)) {
       failures.push(`${spec.name} is missing its Android recording${timing.android ? ` (${timing.android})` : ''}.`);
     }
-    if (browserStarted && !fileOk(browserFile)) {
+    const segmentFiles = timing.browserSegments?.map((segment) => segment.file) ?? [];
+    const browserFiles = segmentFiles.length > 0 ? segmentFiles : timing.browser ? [timing.browser] : [];
+    for (const name of browserFiles) {
+      if (browserStarted && !fileOk(path.join(directory, name))) {
+        failures.push(`${spec.name} is missing its browser recording (${name}).`);
+      }
+    }
+    if (browserStarted && browserFiles.length === 0 && !fileOk(browserFile)) {
       failures.push(`${spec.name} is missing its browser recording${timing.browser ? ` (${timing.browser})` : ''}.`);
     }
     if (androidStarted && browserStarted) {

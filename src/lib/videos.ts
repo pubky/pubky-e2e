@@ -16,6 +16,10 @@ export type RecordingTiming = {
   authDurationsMs?: Record<string, number[]>;
   /** Redacted Bitkit log lines from each auth window, per journey. */
   authLogExcerpt?: Record<string, string[][]>;
+  /** Wall clock when the first seed entry finished. The Android video opens here. */
+  revealAtMs?: number;
+  /** Browser recordings in order, each labelled with the profile on screen. */
+  browserSegments?: Array<{ file: string; startedAtMs: number; endedAtMs?: number; label: string }>;
 };
 
 type Attempt = {
@@ -26,6 +30,7 @@ type Attempt = {
 };
 
 let attempt: Attempt | undefined;
+let pendingBrowser: { file: string; label: string } | undefined;
 
 export function specSlug(specFile: string): string {
   return path.basename(specFile).replace(/\.e2e\.ts$/, '');
@@ -34,6 +39,14 @@ export function specSlug(specFile: string): string {
 export function currentRecording(): { directory: string; browserFile: string } | undefined {
   if (!attempt) return undefined;
   return { directory: attempt.directory, browserFile: attempt.browserFile };
+}
+
+/** Names the next browser recording. Signup uses the default file. The shop test uses Seller, then Buyer. */
+export function recordingFor(label: string): { directory: string; browserFile: string } | undefined {
+  if (!attempt) return undefined;
+  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'browser';
+  pendingBrowser = { file: `browser-${slug}.webm`, label };
+  return { directory: attempt.directory, browserFile: pendingBrowser.file };
 }
 
 function timingPath(directory: string): string {
@@ -100,10 +113,75 @@ export function noteAuthLogExcerpt(journey: string, lines: string[]): void {
 
 export function noteBrowserRecordingStart(startedAtMs: number): void {
   if (!attempt) return;
+  const file = pendingBrowser?.file ?? attempt.browserFile;
+  const label = pendingBrowser?.label ?? 'Browser';
+  pendingBrowser = undefined;
   const timing = readTiming(attempt.directory);
-  timing.browserStartedAtMs = startedAtMs;
-  timing.browser = attempt.browserFile;
+  const segments = timing.browserSegments ?? [];
+  segments.push({ file, startedAtMs, label });
+  timing.browserSegments = segments;
+  if (typeof timing.browserStartedAtMs !== 'number') {
+    timing.browserStartedAtMs = startedAtMs;
+    timing.browser = file;
+  }
   writeTiming(attempt.directory, timing);
+}
+
+/** The Android picture opens at the end of the first seed entry. Later seed entries are cut in the middle. */
+export function noteVideoReveal(atMs: number): void {
+  if (!attempt) return;
+  const timing = readTiming(attempt.directory);
+  if (typeof timing.revealAtMs === 'number') return;
+  timing.revealAtMs = atMs;
+  writeTiming(attempt.directory, timing);
+}
+
+/** Closes the browser segment that is recording, so the next profile can start its own file. */
+export function noteBrowserRecordingEnd(endedAtMs = Date.now()): void {
+  if (!attempt) return;
+  const timing = readTiming(attempt.directory);
+  const segments = timing.browserSegments ?? [];
+  const last = segments.at(-1);
+  if (!last || typeof last.endedAtMs === 'number') return;
+  last.endedAtMs = endedAtMs;
+  timing.browserSegments = segments;
+  writeTiming(attempt.directory, timing);
+}
+
+const STEP_WARN_MS = 30_000;
+let stepTableStarted = false;
+
+function appendStepSummary(name: string, result: string, time: string, note: string): void {
+  const summary = process.env.GITHUB_STEP_SUMMARY;
+  if (!summary) return;
+  if (!stepTableStarted) {
+    stepTableStarted = true;
+    fs.appendFileSync(summary, '\n## Steps\n\n| Step | Result | Time | Note |\n| --- | --- | ---: | --- |\n');
+  }
+  const safeNote = note.replace(/\|/g, '/').replace(/\n/g, ' ').slice(0, 240);
+  fs.appendFileSync(summary, `| ${name} | ${result} | ${time} | ${safeNote} |\n`);
+}
+
+/** One line in the log and one row in the job summary. A thrown error stays a failure. */
+export async function runStep<T>(name: string, action: () => Promise<T>): Promise<T> {
+  const started = Date.now();
+  try {
+    const result = await action();
+    const elapsed = Date.now() - started;
+    const seconds = Math.max(1, Math.ceil(elapsed / 1000));
+    const slow = elapsed > STEP_WARN_MS;
+    console.log(slow ? `STEP ${name} PASS (${seconds}s) WARN slow` : `STEP ${name} PASS (${seconds}s)`);
+    if (slow) console.log(`::warning::${name} took ${seconds}s (threshold 30s).`);
+    appendStepSummary(name, slow ? 'WARN slow' : 'PASS', `${seconds}s`, slow ? 'over 30s' : '');
+    return result;
+  } catch (error) {
+    const seconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));
+    const reason = (error instanceof Error ? error.message : 'unknown error').replace(/\s+/g, ' ').slice(0, 300);
+    console.log(`STEP ${name} FAIL (${seconds}s): ${reason}`);
+    console.log(`::error::${name} failed: ${reason}`);
+    appendStepSummary(name, 'FAIL', `${seconds}s`, reason);
+    throw error;
+  }
 }
 
 async function startAndroidAttempt(videoSize?: string): Promise<void> {
@@ -164,30 +242,38 @@ function recordingStartedAt(surface: 'browser' | 'android'): number | undefined 
   return typeof value === 'number' ? value : undefined;
 }
 
-function noteRedaction(surface: 'browser' | 'android', startMs: number, endMs: number): void {
+function browserFileForRedaction(): string {
+  if (!attempt) return '';
+  const segments = readTiming(attempt.directory).browserSegments ?? [];
+  return segments.at(-1)?.file ?? pendingBrowser?.file ?? attempt.browserFile;
+}
+
+export function markRedaction(
+  surface: 'browser' | 'android',
+  startMs: number,
+  endMs: number,
+  label: string,
+): void {
   if (!attempt) return;
-  const file = surface === 'browser' ? attempt.browserFile : attempt.androidFile;
-  const line = JSON.stringify({
-    file,
-    startedAtMs: recordingStartedAt(surface),
-    startMs,
-    endMs,
-  });
+  const startedAtMs = recordingStartedAt(surface);
+  const file = surface === 'browser' ? browserFileForRedaction() : attempt.androidFile;
+  const line = JSON.stringify({ file, startedAtMs, startMs, endMs, label });
   fs.appendFileSync(path.join(attempt.directory, 'redactions.ndjson'), `${line}\n`);
 }
 
 /**
- * Blacks these frames out after the run. The recording itself is not paused,
- * so timing.json and the side-by-side sync stay on the wall clock.
+ * Marks frames to cut after the run. The recording itself is not paused,
+ * so timing.json stays on the wall clock.
  */
 export async function withRecordingRedaction<T>(
   surface: 'browser' | 'android',
   action: () => Promise<T>,
+  label = 'removed',
 ): Promise<T> {
   const startMs = Date.now() - REDACTION_PAD_BEFORE_MS;
   try {
     return await action();
   } finally {
-    noteRedaction(surface, startMs, Date.now() + REDACTION_PAD_AFTER_MS);
+    markRedaction(surface, startMs, Date.now() + REDACTION_PAD_AFTER_MS, label);
   }
 }

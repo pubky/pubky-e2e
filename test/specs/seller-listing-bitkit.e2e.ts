@@ -4,7 +4,7 @@ import { deleteListing, deleteStaleListings, signInSellerAndPublish } from '../.
 import { requireJ3Env } from '../../src/lib/env';
 import { fetchShopCountry, sellingBlockReason } from '../../src/lib/exit-country';
 import { RUN_ID } from '../../src/lib/run';
-import { currentRecording } from '../../src/lib/videos';
+import { currentRecording, runStep } from '../../src/lib/videos';
 import { launchStagingBrowser, type StagingBrowser } from '../../src/web/browser';
 
 type Cleanup = {
@@ -62,17 +62,17 @@ describe('Seller listing approved in Bitkit', () => {
     const title = listingTitle();
     cleanup.title = title;
 
-    console.log('seller listing step 1: restore the seller wallet');
-    await restoreWalletFromSeed(env.sellerSeed);
+    await runStep('seller: restore wallet', () => restoreWalletFromSeed(env.sellerSeed, 'seller'));
 
-    console.log('seller listing step 2: sign in on staging with Bitkit');
     cleanup.web = await launchStagingBrowser({
       baseUrl: env.pubkyAppBaseUrl,
       username: env.basicAuthUser,
       password: env.basicAuthPass,
       recordVideoTo: currentRecording(),
     });
-    const published = await signInSellerAndPublish(cleanup.web, title, 'seller listing');
+    const published = await runStep('seller: publish listing', () =>
+      signInSellerAndPublish(cleanup.web as NonNullable<typeof cleanup.web>, title, 'seller'),
+    );
     cleanup.listingPath = published.listingPath;
     cleanup.pubky = published.sellerPubky;
     console.log('seller listing step 4: listing is visible without the seller session');

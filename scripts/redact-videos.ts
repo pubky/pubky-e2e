@@ -3,10 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 /**
- * Blacks out recorded frames that contain the Bitkit mnemonic or the SMS form.
- * Durations and timing.json start times stay put, so the side-by-side video
- * keeps the same sync. A frame that cannot be blacked out is deleted instead
- * of uploaded.
+ * Cuts recorded spans that contain the Bitkit mnemonic or the SMS code.
+ * A span that cannot be removed deletes the file instead of leaving the secret on screen.
+ * The Android recording opens when the first seed entry ends, so the pre-roll is cut too.
  */
 
 type WindowLine = {
@@ -14,9 +13,10 @@ type WindowLine = {
   startedAtMs?: unknown;
   startMs?: unknown;
   endMs?: unknown;
+  label?: unknown;
 };
 
-type Window = { start: number; end: number };
+type Cut = { start: number; end: number; label?: string };
 
 function warn(message: string): void {
   console.warn(message);
@@ -60,32 +60,47 @@ function readLines(file: string): WindowLine[] {
     });
 }
 
-function windowsFor(lines: WindowLine[], fileName: string, duration: number): Window[] {
-  const windows: Window[] = [];
-  let blackAll = false;
+function cutsFor(lines: WindowLine[], fileName: string, duration: number): Cut[] | 'malformed' {
+  const cuts: Cut[] = [];
   for (const line of lines) {
     if (typeof line.file !== 'string' || path.basename(line.file) !== fileName) continue;
-    const startedAtMs = typeof line.startedAtMs === 'number' ? line.startedAtMs : Number.NaN;
+    const origin = typeof line.startedAtMs === 'number' ? line.startedAtMs : Number.NaN;
     const startMs = typeof line.startMs === 'number' ? line.startMs : Number.NaN;
     const endMs = typeof line.endMs === 'number' ? line.endMs : Number.NaN;
-    if (!Number.isFinite(startedAtMs) || !Number.isFinite(startMs) || !Number.isFinite(endMs)) {
-      blackAll = true;
-      continue;
+    if (!Number.isFinite(origin) || !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      return 'malformed';
     }
-    const start = Math.max(0, (startMs - startedAtMs) / 1000);
-    const end = Math.min(duration, (endMs - startedAtMs) / 1000);
+    const start = Math.max(0, (startMs - origin) / 1000);
+    const end = Math.min(duration, (endMs - origin) / 1000);
     if (end - start < 0.05) continue;
-    windows.push({ start, end });
+    const label = typeof line.label === 'string' && line.label.trim() ? line.label.trim() : 'removed';
+    cuts.push({ start, end, label });
   }
-  if (blackAll) return [{ start: 0, end: duration }];
-  return windows;
+  return mergeCuts(cuts);
 }
 
-function drawbox(windows: Window[]): string {
-  const enable = windows
-    .map((window) => `between(t\\,${window.start.toFixed(3)}\\,${window.end.toFixed(3)})`)
-    .join('+');
-  return `drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='${enable}'`;
+function mergeCuts(cuts: Cut[]): Cut[] {
+  const sorted = [...cuts].sort((left, right) => left.start - right.start);
+  const merged: Cut[] = [];
+  for (const cut of sorted) {
+    const last = merged.at(-1);
+    if (last && cut.start <= last.end + 0.05) {
+      last.end = Math.max(last.end, cut.end);
+      if (last.label === 'removed' && cut.label) last.label = cut.label;
+      continue;
+    }
+    merged.push({ ...cut });
+  }
+  return merged;
+}
+
+const FONT_CANDIDATES = [
+  '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+  '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+];
+
+function findFont(): string | undefined {
+  return FONT_CANDIDATES.find((candidate) => fs.existsSync(candidate));
 }
 
 function codecArgs(extension: string, keepTimestamps: boolean): string[] {
@@ -112,56 +127,67 @@ function transcode(source: string, filter: string, destination: string, keepTime
   return false;
 }
 
-/** A few seconds of container drift is normal for concatenated screen recordings. */
-const DURATION_TOLERANCE_SECONDS = 5;
-
-function limitDuration(source: string, destination: string, seconds: number): boolean {
-  const extension = path.extname(destination).toLowerCase();
-  const result = spawnSync(
-    'ffmpeg',
-    ['-y', '-i', source, '-t', seconds.toFixed(3), '-an', ...codecArgs(extension, false), destination],
+function videoSize(file: string): { width: number; height: number } | undefined {
+  const probe = spawnSync(
+    'ffprobe',
+    ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0:s=x', file],
     { encoding: 'utf8' },
   );
-  if (result.status === 0 && fileOk(destination)) return true;
-  const detail = (result.stderr || result.stdout || '').trim().split('\n').slice(-4).join(' ');
-  warn(`ffmpeg could not trim ${path.basename(destination)}. ${detail}`);
-  fs.rmSync(destination, { force: true });
-  return false;
+  const match = /^(\d+)x(\d+)/.exec(probe.stdout.trim());
+  if (!match) return undefined;
+  return { width: Number(match[1]), height: Number(match[2]) };
 }
 
-function redactFile(source: string, windows: Window[]): boolean {
+function cutFile(source: string, cuts: Cut[]): boolean {
+  const duration = durationSeconds(source);
+  const size = videoSize(source);
+  if (duration === undefined || !size) return false;
   const extension = path.extname(source).toLowerCase();
-  const temporary = `${source}.redacted${extension}`;
-  const before = durationSeconds(source);
-  // Constant frame rate from the first frame. Passthrough kept timestamp gaps from
-  // concatenated screenrecord chunks, and the seller listing file grew from 383s to 396s.
-  const filter = `setpts=PTS-STARTPTS,${drawbox(windows)}`;
-  if (!transcode(source, filter, temporary, false)) return false;
-  let after = durationSeconds(temporary);
-  if (before !== undefined && after !== undefined && after - before > 0.5) {
-    const trimmed = `${source}.trimmed${extension}`;
-    if (limitDuration(temporary, trimmed, before)) {
-      fs.renameSync(trimmed, temporary);
-      after = durationSeconds(temporary);
-      console.log(`Trimmed ${path.basename(source)} back to ${before.toFixed(3)}s after re-encoding.`);
-    }
+  const temporary = `${source}.cut${extension}`;
+  const font = findFont();
+  const chains: string[] = [];
+  const pieces: string[] = [];
+  let cursor = 0;
+  let index = 0;
+  const keep = (start: number, end: number): void => {
+    const label = `k${index}`;
+    chains.push(
+      `[0:v]trim=start=${start.toFixed(3)}:end=${end.toFixed(3)},setpts=PTS-STARTPTS,fps=30,scale=${size.width}:${size.height},setsar=1,format=yuv420p[${label}]`,
+    );
+    pieces.push(`[${label}]`);
+    index += 1;
+  };
+  const card = (text: string): void => {
+    const label = `c${index}`;
+    const safe = text.replace(/[\\':]/g, ' ');
+    const fontfile = font ? `fontfile='${font.replace(/:/g, '\\:')}':` : '';
+    chains.push(
+      `color=c=0x111111:s=${size.width}x${size.height}:d=1:r=30,format=yuv420p,drawtext=${fontfile}text='${safe}':x=(w-text_w)/2:y=(h-text_h)/2:fontsize=28:fontcolor=white[${label}]`,
+    );
+    pieces.push(`[${label}]`);
+    index += 1;
+  };
+  for (const cut of cuts) {
+    if (cut.start > cursor + 0.05) keep(cursor, cut.start);
+    if (cut.label && cut.start > 0.2) card(cut.label);
+    cursor = Math.max(cursor, cut.end);
   }
-  if (before !== undefined && after !== undefined && before - after > DURATION_TOLERANCE_SECONDS) {
-    const padded = `${source}.padded${extension}`;
-    const missing = before - after;
-    if (transcode(temporary, `tpad=stop_mode=clone:stop_duration=${missing.toFixed(3)}`, padded, false)) {
-      fs.renameSync(padded, temporary);
-      after = durationSeconds(temporary);
-      console.log(`Padded ${path.basename(source)} by ${missing.toFixed(3)}s so the redacted file keeps its length.`);
-    }
-  }
-  if (before !== undefined && after !== undefined && Math.abs(before - after) > DURATION_TOLERANCE_SECONDS) {
-    warn(`Redacted ${path.basename(source)} changed duration from ${before} to ${after}.`);
+  if (duration - cursor > 0.05) keep(cursor, duration);
+  if (pieces.length === 0) return false;
+  chains.push(`${pieces.join('')}concat=n=${pieces.length}:v=1:a=0[v]`);
+  const result = spawnSync(
+    'ffmpeg',
+    ['-y', '-i', source, '-filter_complex', chains.join(';'), '-map', '[v]', '-an', ...codecArgs(extension, false), temporary],
+    { encoding: 'utf8' },
+  );
+  if (result.status !== 0 || !fileOk(temporary)) {
+    const detail = (result.stderr || result.stdout || '').trim().split('\n').slice(-6).join(' ');
+    warn(`ffmpeg could not cut ${path.basename(source)}. ${detail}`);
     fs.rmSync(temporary, { force: true });
     return false;
   }
   fs.renameSync(temporary, source);
-  console.log(`Blacked out ${windows.length} span(s) in ${path.basename(source)}.`);
+  console.log(`Cut ${cuts.length} span(s) from ${path.basename(source)}.`);
   return true;
 }
 
@@ -173,19 +199,31 @@ function fail(testName: string, message: string): void {
   failures.push(line);
 }
 
+function readTiming(directory: string): { revealAtMs?: number; androidStartedAtMs?: number; android?: string } {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(directory, 'timing.json'), 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return {};
+    return parsed as { revealAtMs?: number; androidStartedAtMs?: number; android?: string };
+  } catch {
+    return {};
+  }
+}
+
 function redactSpec(directory: string): void {
   const testName = path.basename(directory);
   const ledger = path.join(directory, 'redactions.ndjson');
   const lines = readLines(ledger);
-  if (lines.length === 0) return;
+  const timing = readTiming(directory);
   const names = new Set<string>();
   for (const line of lines) {
     if (typeof line.file === 'string') names.add(path.basename(line.file));
   }
+  if (typeof timing.android === 'string' && typeof timing.revealAtMs === 'number') names.add(timing.android);
   for (const name of names) {
     const source = path.join(directory, name);
+    const namedInLedger = lines.some((line) => typeof line.file === 'string' && path.basename(line.file) === name);
     if (!fileOk(source)) {
-      fail(testName, `no recording at ${name} for a redaction window.`);
+      if (namedInLedger) fail(testName, `no recording at ${name} for a redaction window.`);
       continue;
     }
     const duration = durationSeconds(source);
@@ -194,11 +232,33 @@ function redactSpec(directory: string): void {
       fs.rmSync(source, { force: true });
       continue;
     }
-    const windows = windowsFor(lines, name, duration);
-    if (windows.length === 0) continue;
-    if (!redactFile(source, windows)) {
-      fail(testName, `redaction removed ${name} because the secret frames could not be blacked out.`);
+    const cuts = cutsFor(lines, name, duration);
+    if (cuts === 'malformed') {
+      fail(testName, `redaction removed ${name} because a cut window was malformed.`);
       fs.rmSync(source, { force: true });
+      continue;
+    }
+    const isAndroid = name === timing.android;
+    const revealOffset =
+      isAndroid &&
+      typeof timing.revealAtMs === 'number' &&
+      typeof timing.androidStartedAtMs === 'number' &&
+      timing.revealAtMs > timing.androidStartedAtMs
+        ? (timing.revealAtMs - timing.androidStartedAtMs) / 1000
+        : 0;
+    const withOpening = revealOffset > 0.3 ? mergeCuts([{ start: 0, end: Math.min(duration, revealOffset) }, ...cuts]) : cuts;
+    if (withOpening.length === 0) continue;
+    if (!cutFile(source, withOpening)) {
+      fail(testName, `redaction removed ${name} because the secret frames could not be cut out.`);
+      fs.rmSync(source, { force: true });
+      continue;
+    }
+    if (isAndroid && revealOffset > 0.3 && typeof timing.revealAtMs === 'number') {
+      const updated = readTiming(directory);
+      fs.writeFileSync(
+        path.join(directory, 'timing.json'),
+        `${JSON.stringify({ ...updated, androidStartedAtMs: timing.revealAtMs }, null, 2)}\n`,
+      );
     }
   }
 }

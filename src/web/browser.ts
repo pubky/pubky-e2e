@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
-import { noteBrowserRecordingStart } from '../lib/videos';
+import { noteBrowserRecordingEnd, noteBrowserRecordingStart } from '../lib/videos';
 
 /**
  * Records navigator.clipboard.writeText into window.__copied, then still calls the
@@ -42,6 +42,8 @@ export async function launchStagingBrowser(options: {
   password: string;
   /** When set, the context records a 960x540 video flushed to this file on close. */
   recordVideoTo?: { directory: string; browserFile: string };
+  /** Reopens a signed-in seller session without asking Bitkit again. */
+  storageState?: string;
 }): Promise<StagingBrowser> {
   const browser = await chromium.launch({ headless: process.env.HEADED !== '1' });
   const origin = new URL(options.baseUrl).origin;
@@ -56,6 +58,7 @@ export async function launchStagingBrowser(options: {
       password: options.password,
     },
     permissions: ['clipboard-read', 'clipboard-write'],
+    ...(options.storageState ? { storageState: options.storageState } : {}),
     ...(videoScratch
       ? { recordVideo: { dir: videoScratch, size: { width: 960, height: 540 } } }
       : {}),
@@ -87,6 +90,7 @@ export async function launchStagingBrowser(options: {
     close: async () => {
       if (closed) return;
       closed = true;
+      if (options.recordVideoTo) noteBrowserRecordingEnd();
       const recording = page.video();
       const target = options.recordVideoTo
         ? path.join(options.recordVideoTo.directory, options.recordVideoTo.browserFile)
