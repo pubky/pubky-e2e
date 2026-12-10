@@ -79,6 +79,8 @@ export async function beginBitkitCheckout(page: Page, baseUrl: string, listingPa
       const again = shopFrame(page).getByRole('button', { name: /^buy$/i });
       await again.waitFor({ state: 'visible', timeout: 60_000 });
       await again.click();
+      const againApproval = await shopPurchaseApproval(page);
+      if (againApproval) return againApproval;
       continue;
     }
     await openShopPath(page, baseUrl, '/shop/marketplace/cart');
