@@ -1,11 +1,10 @@
 import path from 'node:path';
 import type { BrowserContext, Page } from 'playwright-core';
 import { authorisePubkyLink } from '../../src/device/bitkit-auth';
-import { completeBitkitPayment, ensureBuyerOnchainBalance } from '../../src/device/bitkit-pay';
+import { completeBitkitPayment, ensureBuyerOnchainBalance, minePurchaseConfirmations } from '../../src/device/bitkit-pay';
 import { copyActivePubky, describePubky, logPubkyRecord } from '../../src/device/bitkit-pubky';
 import { restoreWalletFromSeed } from '../../src/device/bitkit-wallet';
 import { deleteListing, signInPubkyWithBitkit, signInSellerAndPublish, signUpPubkyWithSms } from '../../src/flows/seller-listing';
-import { mineRegtestBlocks } from '../../src/lib/blocktank';
 import { requireJ4Env } from '../../src/lib/env';
 import { fetchShopCountry, sellingBlockReason } from '../../src/lib/exit-country';
 import { RUN_ID } from '../../src/lib/run';
@@ -147,7 +146,7 @@ describe('J4 buyer purchase approved in Bitkit', () => {
 
     console.log('J4 step 5: checkout with Bitkit');
     await payForListing(buyer, env.pubkyAppBaseUrl, listing.listingPath, title);
-    await mineRegtestBlocks(1);
+    await minePurchaseConfirmations();
 
     let buyerPaid = await orderShowsPaid(buyer, env.pubkyAppBaseUrl, title);
     if (!buyerPaid) {
@@ -155,7 +154,7 @@ describe('J4 buyer purchase approved in Bitkit', () => {
         'J4: the order was not paid after one Bitkit payment. Paying again. pubky/locks#105 describes a second payment when more than one device is involved.',
       );
       await payForListing(buyer, env.pubkyAppBaseUrl, listing.listingPath, title);
-      await mineRegtestBlocks(1);
+      await minePurchaseConfirmations();
       buyerPaid = await orderShowsPaid(buyer, env.pubkyAppBaseUrl, title);
     }
     if (!buyerPaid) {
