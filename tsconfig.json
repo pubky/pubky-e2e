@@ -1,22 +1,21 @@
 {
   "compilerOptions": {
     "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
     "module": "CommonJS",
     "moduleResolution": "Node",
-    "types": [
-      "node",
-      "@wdio/globals/types",
-      "@wdio/mocha-framework"
-    ],
+    "baseUrl": ".",
+    "paths": {
+      "@bitkit/*": ["src/types/bitkit-shims/*"]
+    },
+    "types": ["node", "@wdio/globals/types", "@wdio/mocha-framework"],
     "strict": true,
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "skipLibCheck": true,
-    "outDir": "dist"
+    "noEmit": true,
+    "forceConsistentCasingInFileNames": true
   },
-  "include": [
-    "config/**/*.ts",
-    "tests/**/*.ts",
-    "scripts/**/*.ts"
-  ]
+  "include": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts", "wdio.android.conf.ts"],
+  "exclude": ["vendor", "legacy", "dist", "node_modules"]
 }

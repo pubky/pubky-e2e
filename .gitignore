@@ -1,5 +1,7 @@
 node_modules
 artifacts
+aut
+vendor
 .env
 dist
 *.log

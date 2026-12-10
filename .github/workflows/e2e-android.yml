@@ -1,0 +1,336 @@
+name: E2E Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      bitkit_version:
+        description: "pubky-e2e release to test (bitkit-vX or vX). Default: latest bitkit-* release."
+        required: false
+        type: string
+      grep:
+        description: "Mocha grep"
+        required: false
+        default: "Bitkit"
+        type: string
+  pull_request:
+    paths:
+      - src/**
+      - test/**
+      - scripts/**
+      - wdio.android.conf.ts
+      - tsconfig.json
+      - tsconfig.wdio.json
+      - package.json
+      - package-lock.json
+      - BITKIT_E2E_SHA
+      - .github/workflows/e2e-android.yml
+
+permissions:
+  contents: read
+
+# One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
+# Stability sample 3.
+# One emulator. The same seeds must not restore on two devices at once.
+concurrency:
+  group: e2e-android-bitkit-seeds
+  cancel-in-progress: false
+
+jobs:
+  e2e-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      PUBKY_APP_BASE_URL: https://staging.pubky.app
+      BACKEND: regtest
+      APP_ID_ANDROID: to.bitkit.dev
+      AUT_FILENAME: bitkit_e2e.apk
+      CI: "true"
+      BITKIT_APK_REFRESH: "1"
+      # The APK workflow on the same pull request may still be building. Wait up to 60 minutes.
+      BITKIT_APK_WAIT_SECONDS: "4800"
+      BITKIT_APK_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.bitkit_version || '' }}
+      STAGING_BASIC_AUTH_USER: ${{ secrets.STAGING_BASIC_AUTH_USER }}
+      STAGING_BASIC_AUTH_PASS: ${{ secrets.STAGING_BASIC_AUTH_PASS }}
+      STAGING_SMS_NUMBER: ${{ secrets.STAGING_SMS_NUMBER }}
+      STAGING_SMS_CODE: ${{ secrets.STAGING_SMS_CODE }}
+      BITKIT_SELLER_SEED: ${{ secrets.BITKIT_SELLER_SEED }}
+      BLOCKTANK_REGTEST_AUTH: ${{ secrets.BLOCKTANK_REGTEST_AUTH }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check signup secrets
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in STAGING_BASIC_AUTH_USER STAGING_BASIC_AUTH_PASS STAGING_SMS_NUMBER STAGING_SMS_CODE BITKIT_SELLER_SEED; do
+            if [ -z "${!name}" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "Missing repository secrets: ${missing[*]}" >&2
+            echo "No secret values are printed." >&2
+            exit 1
+          fi
+          echo "Signup secrets are set. Values are not printed."
+
+      - name: Download Bitkit APK
+        run: bash scripts/fetch-bitkit-apk.sh
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Mask derived secret values
+        run: npx tsx scripts/mask-derived-secrets.ts
+
+      - name: Check UiAutomator2 driver
+        run: |
+          set -euo pipefail
+          npx appium driver list --installed --json > "$RUNNER_TEMP/appium-drivers.json"
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const drivers = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/appium-drivers.json", "utf8"));
+            const driver = drivers.uiautomator2;
+            if (!driver?.installed || driver.version !== "5.0.0") {
+              console.error("Expected the npm-installed appium-uiautomator2-driver 5.0.0.");
+              process.exit(1);
+            }
+            console.log("UiAutomator2 5.0.0 is installed from node_modules.");
+          '
+
+      - name: Install Chromium
+        run: npx playwright-core install chromium --with-deps
+
+      - name: Fetch Bitkit E2E helpers
+        run: bash scripts/fetch-bitkit-e2e.sh
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          if [ ! -e /dev/kvm ]; then
+            echo "KVM device is missing. The emulator will be slow on this runner." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: AVD cache
+        uses: actions/cache@v4
+        id: avd-cache
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-33-x86_64-pixel_6-p2048
+
+      - name: Free disk for the emulator userdata image
+        run: |
+          set -euo pipefail
+          # The API 33 image allocates about 7.4 GB of userdata. ubuntu-latest
+          # only had 7.1 GB free after the APK, Node, and Chromium installs.
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/share/powershell \
+            /usr/local/share/boost \
+            /opt/ghc \
+            /usr/local/lib/android/sdk/ndk \
+            /usr/local/.ghcup || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install ffmpeg
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          if [ ! -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ]; then
+            sudo apt-get update
+            sudo apt-get install -y fonts-dejavu-core
+          fi
+          ffmpeg -version | head -n 1
+
+      - name: Proton egress
+        id: proton
+        env:
+          PROTONVPN_WG_CONFIG: ${{ secrets.PROTONVPN_WG_CONFIG }}
+        run: bash scripts/proton-egress.sh
+
+      - name: Create AVD and generate snapshot for caching
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          profile: pixel_6
+          api-level: 33
+          arch: x86_64
+          avd-name: Pixel_6
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
+          disable-animations: false
+          script: echo "Generated AVD snapshot for caching."
+
+      - name: Run Android tests
+        id: j2
+        continue-on-error: true
+        timeout-minutes: 60
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          profile: pixel_6
+          api-level: 33
+          arch: x86_64
+          avd-name: Pixel_6
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
+          script: |
+            set -euo pipefail
+            bash scripts/verify-emulator-egress.sh
+            bash scripts/hide-android-navigation.sh
+            npx tsx scripts/mine-regtest-blocks.ts 2
+            npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
+        env:
+          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
+
+      - name: Rerun Android tests once
+        id: j2_retry
+        if: steps.j2.outcome == 'failure'
+        timeout-minutes: 60
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          profile: pixel_6
+          api-level: 33
+          arch: x86_64
+          avd-name: Pixel_6
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
+          script: |
+            set -euo pipefail
+            bash scripts/verify-emulator-egress.sh
+            bash scripts/hide-android-navigation.sh
+            npx tsx scripts/mine-regtest-blocks.ts 2
+            npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
+        env:
+          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
+
+      - name: Summarise attempts
+        if: always()
+        run: |
+          {
+            echo "## Suite attempts"
+            echo "First attempt: ${{ steps.j2.outcome }}"
+            if [ "${{ steps.j2.outcome }}" = "success" ]; then
+              echo "Rerun: not needed"
+            else
+              echo "Rerun: ${{ steps.j2_retry.outcome }}"
+              echo "One rerun is allowed so a single emulator hiccup is visible. There is no third attempt."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop Proton egress
+        if: always()
+        run: bash scripts/proton-egress-down.sh
+
+      - name: Redact sensitive recording frames
+        if: always()
+        run: npm run videos:redact
+
+      - name: Combine screen recordings
+        if: always()
+        run: npm run videos:combine
+
+      - name: Require combined videos
+        if: always()
+        run: npm run videos:check
+
+      - name: Report slow pubky auth
+        if: always()
+        run: npx tsx scripts/report-auth-timing.ts
+
+
+      - name: Upload restore notes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-restore-${{ github.run_attempt }}
+          path: artifacts/restore/**
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload signup video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-signup-sms-bitkit
+          path: artifacts/videos/signup-sms-bitkit/signup-sms-bitkit.mp4
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload seller listing video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-seller-listing-bitkit
+          path: artifacts/videos/seller-listing-bitkit/seller-listing-bitkit.mp4
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload marketplace video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-marketplace-sell-buy-bitkit
+          path: artifacts/videos/marketplace-sell-buy-bitkit/marketplace-sell-buy-bitkit.mp4
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload signup debug
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-signup-sms-bitkit
+          path: |
+            artifacts/videos/signup-sms-bitkit/**
+            !artifacts/videos/signup-sms-bitkit/signup-sms-bitkit.mp4
+            artifacts/web/**
+            artifacts/paykit/**
+            artifacts/restore/**
+            artifacts/device/**
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload seller listing debug
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-seller-listing-bitkit
+          path: |
+            artifacts/videos/seller-listing-bitkit/**
+            !artifacts/videos/seller-listing-bitkit/seller-listing-bitkit.mp4
+            artifacts/web/**
+            artifacts/paykit/**
+            artifacts/restore/**
+            artifacts/device/**
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload marketplace debug
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-marketplace-sell-buy-bitkit
+          path: |
+            artifacts/videos/marketplace-sell-buy-bitkit/**
+            !artifacts/videos/marketplace-sell-buy-bitkit/marketplace-sell-buy-bitkit.mp4
+            artifacts/web/**
+            artifacts/paykit/**
+            artifacts/restore/**
+            artifacts/device/**
+          if-no-files-found: ignore
+          retention-days: 5
