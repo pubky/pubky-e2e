@@ -11,6 +11,36 @@ function shopShows(page: Page, fragment: string): boolean {
   return page.frames().some((frame) => frame.url().includes(fragment));
 }
 
+/** Buy opens an approval dialog when the shop has no purchase session yet. */
+async function shopPurchaseApproval(page: Page): Promise<string | undefined> {
+  const started = Date.now();
+  const deadline = started + 20_000;
+  let choseBitkit = false;
+  let sawDialog = false;
+  while (Date.now() < deadline) {
+    if (shopShows(page, '/marketplace/checkout') || shopShows(page, '/marketplace/cart')) return undefined;
+    const cartCheckout = shopFrame(page).getByTestId('marketplace-cart-checkout');
+    if (await cartCheckout.isVisible().catch(() => false)) return undefined;
+    for (const frame of page.frames()) {
+      const text = await frame.locator('body').innerText().catch(() => '');
+      if (/enable purchases|approve purchases|waiting for approval/i.test(text)) sawDialog = true;
+      const bitkit = frame.getByRole('button', { name: /^bitkit$/i });
+      if (!choseBitkit && (await bitkit.isVisible().catch(() => false))) {
+        await bitkit.click();
+        choseBitkit = true;
+        sawDialog = true;
+      }
+      const copy = frame.locator(
+        'button[aria-label="Copy authorization link"], button[aria-label="Copy authentication link"]',
+      );
+      if ((await copy.count().catch(() => 0)) > 0) return copyShopAuthLink(page);
+    }
+    if (!sawDialog && Date.now() - started > 8_000) return undefined;
+    await page.waitForTimeout(500);
+  }
+  return undefined;
+}
+
 /**
  * Adds the listing and opens checkout with Bitcoin selected.
  * Returns a pubkyauth URL when the shop asks Bitkit to approve purchases first.
@@ -26,6 +56,8 @@ export async function beginBitkitCheckout(page: Page, baseUrl: string, listingPa
     throw new Error(`Buy stayed disabled. Page said: ${excerpt}`);
   }
   await buy.click();
+  const approval = await shopPurchaseApproval(page);
+  if (approval) return approval;
 
   for (let attempt = 0; attempt < 2 && !shopShows(page, '/marketplace/checkout'); attempt += 1) {
     const deadline = Date.now() + 45_000;
