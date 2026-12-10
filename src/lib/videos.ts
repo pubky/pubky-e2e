@@ -16,6 +16,10 @@ export type RecordingTiming = {
   authDurationsMs?: Record<string, number[]>;
   /** Redacted Bitkit log lines from each auth window, per journey. */
   authLogExcerpt?: Record<string, string[][]>;
+  /** Payment and receiving steps, with time from the checkout click and time in the step. */
+  paymentMilestones?: Array<{ name: string; offsetMs: number; stepMs: number }>;
+  /** Redacted Paykit log lines for each payment step. */
+  paymentLogExcerpt?: Record<string, string[]>;
   /** Wall clock when the first seed entry finished. The Android video opens here. */
   revealAtMs?: number;
   /** Browser recordings in order, each labelled with the profile on screen. */
@@ -97,6 +101,33 @@ export function noteAuthDuration(journey: string, durationMs: number): void {
   durations[journey] = list;
   timing.authDurationsMs = durations;
   writeTiming(attempt.directory, timing);
+}
+
+/** Records one payment or receiving step. A slow step is reported later and does not, by itself, fail the test. */
+export function notePaymentMilestone(name: string, offsetMs: number, stepMs: number, excerpt: string[]): void {
+  if (!attempt) return;
+  const timing = readTiming(attempt.directory);
+  const milestones = timing.paymentMilestones ?? [];
+  milestones.push({ name, offsetMs, stepMs });
+  timing.paymentMilestones = milestones;
+  const logs = timing.paymentLogExcerpt ?? {};
+  const kept = excerpt.slice(0, 40);
+  logs[name] = kept;
+  timing.paymentLogExcerpt = logs;
+  writeTiming(attempt.directory, timing);
+  const log = path.resolve('artifacts', 'paykit', 'milestones.jsonl');
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  fs.appendFileSync(
+    log,
+    `${JSON.stringify({
+      spec: path.basename(attempt.directory),
+      name,
+      offsetMs,
+      stepMs,
+      excerpt: kept,
+      at: new Date().toISOString(),
+    })}\n`,
+  );
 }
 
 /** Stores a short redacted logcat excerpt next to the auth duration. */

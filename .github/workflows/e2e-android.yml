@@ -39,7 +39,7 @@ concurrency:
 jobs:
   e2e-android:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       PUBKY_APP_BASE_URL: https://staging.pubky.app
       BACKEND: regtest
@@ -182,7 +182,7 @@ jobs:
       - name: Run Android tests
         id: j2
         continue-on-error: true
-        timeout-minutes: 60
+        timeout-minutes: 100
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -199,11 +199,14 @@ jobs:
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
+          # A step over 30s is warned. Each step may wait up to 5 minutes before it fails.
+          PAYMENT_STEP_WARN_MS: "30000"
+          PAYMENT_STEP_TIMEOUT_MS: "300000"
 
       - name: Rerun Android tests once
         id: j2_retry
         if: steps.j2.outcome == 'failure'
-        timeout-minutes: 60
+        timeout-minutes: 100
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -220,6 +223,8 @@ jobs:
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
+          PAYMENT_STEP_WARN_MS: "30000"
+          PAYMENT_STEP_TIMEOUT_MS: "300000"
 
       - name: Summarise attempts
         if: always()
@@ -251,8 +256,10 @@ jobs:
         if: always()
         run: npm run videos:check
 
-      - name: Report slow pubky auth
+      - name: Report auth and payment timing
         if: always()
+        env:
+          PAYMENT_STEP_WARN_MS: "30000"
         run: npx tsx scripts/report-auth-timing.ts
 
       - name: Upload Paykit traces
