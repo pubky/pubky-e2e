@@ -101,13 +101,12 @@ async function clickSelector(selector: string): Promise<boolean> {
 
 /**
  * Completes whatever Bitkit showed for the checkout: a pushed payment sheet, or the grab slider.
- * The automatic confirmation is left alone. The bell is opened once, and only after that sheet
- * has not appeared. Pay on the list and Pay on the details screen are each tapped once.
+ * The bell is not opened from here. Opening it covered the automatic confirmation sheet,
+ * and Pay on that list did not open the slider.
+ * A Pay button that is already on screen is tapped once.
  */
 export async function completeBitkitPayment(): Promise<void> {
-  const started = Date.now();
-  let deadline = started + 90_000;
-  let openedList = false;
+  const deadline = Date.now() + 90_000;
   let tappedListPay = false;
   let tappedDetailsPay = false;
   while (Date.now() < deadline) {
@@ -127,24 +126,12 @@ export async function completeBitkitPayment(): Promise<void> {
     if (!tappedDetailsPay && (await clickSelector('android=new UiSelector().resourceId("PaymentRequestDetailsPay")'))) {
       tappedDetailsPay = true;
       console.log('J4: paying from the request details.');
-      deadline = Math.max(deadline, Date.now() + 60_000);
     } else if (
       !tappedListPay &&
       (await clickSelector('android=new UiSelector().resourceIdMatches("PaymentRequestPay-.*")'))
     ) {
       tappedListPay = true;
-      console.log('J4: paying the request listed under the bell.');
-      deadline = Math.max(deadline, Date.now() + 60_000);
-    } else if (
-      !openedList &&
-      !tappedListPay &&
-      Date.now() - started > 45_000 &&
-      !(await displayed('PaymentRequestConfirm')) &&
-      (await displayed('PaymentRequestsBell'))
-    ) {
-      await tap('PaymentRequestsBell');
-      openedList = true;
-      console.log('J4: opened the payment request list.');
+      console.log('J4: paying the request already listed under the bell.');
     }
     await driver.pause(500);
   }
