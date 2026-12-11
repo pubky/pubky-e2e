@@ -6,7 +6,13 @@ export function typeText(testId: string, text: string): Promise<void>;
 export function confirmInputOnKeyboard(): Promise<void>;
 export function swipeFullScreen(
   direction: 'up' | 'down' | 'left' | 'right',
-  options?: { upStartYPercent?: number; upEndYPercent?: number },
+  options?: {
+    downStartYPercent?: number;
+    downEndYPercent?: number;
+    upStartYPercent?: number;
+    upEndYPercent?: number;
+    durationMs?: number;
+  },
 ): Promise<void>;
 export function completeOnboarding(options?: { enableUsdt?: boolean }): Promise<void>;
 export function restoreWallet(
@@ -24,6 +30,7 @@ export function enterAddressViaScanPrompt(
   options?: { acceptCameraPermission?: boolean },
 ): Promise<void>;
 export function getSeed(options?: { readBeforeReveal?: boolean }): Promise<string>;
+export function getClipboardPlaintext(): Promise<string>;
 export function getTotalBalance(): Promise<number>;
 export function getReceiveAddress(which?: 'bitcoin' | 'lightning'): Promise<string>;
 export function dragOnElement(

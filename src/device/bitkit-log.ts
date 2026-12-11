@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { redact } from '../lib/env';
+import { safeTraceLine, writePaykitTrace } from '../lib/paykit-trace';
 import { noteAuthLogExcerpt } from '../lib/videos';
 
 const INTERESTING =
@@ -98,4 +99,22 @@ export function saveAuthWindowLogcat(journey: string): string[] {
       : `${journey}: auth logcat had no republish, Paykit queue, or relay 408/429 lines.`,
   );
   return excerpt;
+}
+
+const PAYMENT_FOCUS =
+  /Paykit|payment request|PaymentRequest|allPaymentRequests|readPaymentRequests|inbox|httprelay|homeserver|republish|Sending |broadcast|\b(408|429|500|502|503)\b/i;
+const PAYMENT_LDK = /Incremental sync of primary|Sync of Lightning wallet finished|SyncCompleted/i;
+const PAYMENT_NOISE = /Fee rate estimation|Fee rate cache|timer_tick_occurred|Created PSBT|OnionMessage|PeerManager/i;
+
+/** Redacted Paykit, payment-request, LDK, and relay lines for one milestone window. */
+export function savePaymentWindowLogcat(label: string): string[] {
+  const raw = scrubBitkitLog(readBitkitLogcat())
+    .split('\n')
+    .map((line) => safeTraceLine(line))
+    .filter((line) => line.length > 0 && !PAYMENT_NOISE.test(line) && !/[A-Za-z0-9+/=]{40,}/.test(line));
+  const focused = raw.filter((line) => PAYMENT_FOCUS.test(line)).slice(0, 32);
+  const ldk = raw.filter((line) => PAYMENT_LDK.test(line) && !PAYMENT_FOCUS.test(line)).slice(0, 8);
+  const lines = [...focused, ...ldk];
+  writePaykitTrace(label, [`${new Date().toISOString()} ${label}`, ...lines]);
+  return lines;
 }

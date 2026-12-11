@@ -164,7 +164,7 @@ function composeBrowser(directory: string, segments: Segment[], androidStartedAt
     if (gap > 0.4) card(gap, segment.label);
     const label = `s${index}`;
     const caption = font
-      ? `,drawtext=fontfile='${font.replace(/:/g, '\\:')}':text='${segment.label.replace(/[\\':]/g, ' ')}':x=16:y=16:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.45:boxborderw=8`
+      ? `,drawtext=fontfile='${font.replace(/:/g, '\\:')}':text='${segment.label.replace(/[\\':]/g, ' ')}':x=16:y=h-th-16:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.45:boxborderw=8`
       : '';
     chains.push(`[${inputIndex}:v]fps=30,scale=960:540,setsar=1,format=yuv420p${caption}[${label}]`);
     pieces.push(`[${label}]`);
@@ -209,14 +209,21 @@ function combineSpec(directory: string): void {
   const font = findFont();
   if (!font) warn('No drawtext font found. Combining without labels.');
   const segments = timing.browserSegments ?? [];
-  const composed = segments.length > 1 ? composeBrowser(directory, segments, timing.androidStartedAtMs, font) : undefined;
-  const browserFile = composed ?? path.join(directory, timing.browser);
+  let browserFile = path.join(directory, timing.browser);
+  let deltaSeconds = (timing.browserStartedAtMs - timing.androidStartedAtMs) / 1000;
+  if (segments.length > 1) {
+    const composed = composeBrowser(directory, segments, timing.androidStartedAtMs, font);
+    if (!composed) {
+      warn(`${path.basename(directory)} recorded ${segments.length} browser segments but they were not joined, so no combined video was written.`);
+      return;
+    }
+    browserFile = composed;
+    deltaSeconds = 0;
+  }
   if (!fileOk(browserFile) || !fileOk(androidFile)) {
     warn(`A recording in ${directory} is missing or empty. Skipping combination.`);
     return;
   }
-
-  const deltaSeconds = composed ? 0 : (timing.browserStartedAtMs - timing.androidStartedAtMs) / 1000;
 
   const filterFor = (withLabels: boolean): string => {
     const left = scaleChain(Math.max(deltaSeconds, 0), withLabels ? 'pubky-app (Chromium)' : undefined, font);

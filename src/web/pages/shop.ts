@@ -40,8 +40,10 @@ async function shopVisibleText(page: Page): Promise<string> {
   return parts.join(' ').replace(/\s+/g, ' ').trim();
 }
 
-function bitcoinIsConnected(text: string): boolean {
-  return /\bbitcoin\b/i.test(text) && /\bconnected\b/i.test(text);
+export async function bitcoinReceivingStatus(page: Page): Promise<string> {
+  const bitcoin = shopFrame(page).locator('[data-testid="payment-method-status-bitcoin"]');
+  if (!(await bitcoin.isVisible().catch(() => false))) return '';
+  return (await bitcoin.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 async function clientRegion(page: Page): Promise<string> {
@@ -81,17 +83,12 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     );
   }
 
-  if (await connected.isVisible().catch(() => false)) return 'already';
-  if (await bitcoin.isVisible().catch(() => false)) {
-    const label = (await bitcoin.innerText().catch(() => '')).toLowerCase();
-    if (label.includes('connected')) return 'already';
-  }
-  if (await connectedBadge.first().isVisible().catch(() => false)) return 'already';
-  const visible = await shopVisibleText(page);
-  if (bitcoinIsConnected(visible)) {
+  const status = await bitcoinReceivingStatus(page);
+  if (status.includes('connected')) {
     console.log('Shop Bitcoin method is already connected.');
     return 'already';
   }
+  const visible = await shopVisibleText(page);
   console.log(`Shop settings excerpt: ${visible.slice(0, 300)}`);
 
   if (await selling.isVisible().catch(() => false)) {
@@ -101,11 +98,21 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     const deadline = Date.now() + 45_000;
     let openedConnect = false;
     while (Date.now() < deadline) {
-      if (bitcoinIsConnected(await shopVisibleText(page))) {
+      if ((await bitcoinReceivingStatus(page)).includes('connected')) {
         console.log('Shop Bitcoin method connected after Enable selling.');
         return 'already';
       }
-      if (openedConnect && (await frameHasApprovalLink(page))) return 'needs-approval';
+      if (await frameHasApprovalLink(page)) return 'needs-approval';
+      const connectByName = frame.getByRole('button', { name: /^(connect|reconnect) bitkit$|^try again$/i });
+      if (
+        !openedConnect &&
+        (await connectByName.isVisible().catch(() => false)) &&
+        (await connectByName.isEnabled().catch(() => false))
+      ) {
+        await connectByName.click();
+        openedConnect = true;
+        console.log('Shop asked to connect Bitkit before Bitcoin can be received.');
+      }
       const connectBitkit = frame.locator('[data-testid="get-paid-connect-bitkit"]');
       if (
         !openedConnect &&
@@ -118,10 +125,11 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
       }
       await page.waitForTimeout(500);
     }
+    if ((await bitcoinReceivingStatus(page)).includes('connected')) return 'already';
+    if (await frameHasApprovalLink(page)) return 'needs-approval';
     const after = await shopVisibleText(page);
-    if (bitcoinIsConnected(after)) return 'already';
     console.log(`Shop settings after Enable selling: ${after.slice(0, 300)}`);
-    return 'needs-approval';
+    throw new Error('Shop did not connect Bitcoin and did not show a Bitkit approval link.');
   }
 
   if (await connect.isVisible().catch(() => false)) {
@@ -170,6 +178,16 @@ async function chooseDigitalDelivery(frame: FrameLocator): Promise<void> {
     }
     await ship.uncheck();
   }
+}
+
+/** The sell page's own block, which lags the settings pill while Paykit is still publishing. */
+export async function listingPublishBlock(page: Page): Promise<'no-method' | 'paykit-unreachable' | undefined> {
+  const frame = shopFrame(page);
+  const outage = frame.getByText(/paykit is temporarily unreachable/i);
+  const blocked = frame.getByText(/configure a payment method before publishing/i);
+  if (await outage.isVisible().catch(() => false)) return 'paykit-unreachable';
+  if (await blocked.isVisible().catch(() => false)) return 'no-method';
+  return undefined;
 }
 
 export async function publishListing(page: Page, title: string): Promise<void> {

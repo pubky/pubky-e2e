@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       bitkit_ref:
-        description: "bitkit-android release tag to build. Default: latest GitHub release."
+        description: "bitkit-android branch, tag, or commit. Example: v3.2.0-rc4 or feat/paykit-v0.2. Default: latest GitHub release."
         required: false
         type: string
   pull_request:
@@ -31,37 +31,72 @@ jobs:
       - name: Checkout pubky-e2e
         uses: actions/checkout@v4
 
-      - name: Choose the Bitkit tag
+      - name: Choose the Bitkit ref
         id: plan
         env:
           BITKIT_REF: ${{ inputs.bitkit_ref }}
           RELEASE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          if [ -n "${BITKIT_REF:-}" ]; then
-            TAG="$BITKIT_REF"
+          REF="${BITKIT_REF:-}"
+          if [ -z "$REF" ]; then
+            REF="$(gh api repos/synonymdev/bitkit-android/releases/latest --jq .tag_name)"
+            KIND=tag
           else
-            TAG="$(gh api repos/synonymdev/bitkit-android/releases/latest --jq .tag_name)"
+            case "$REF" in
+              refs/heads/*) REF="${REF#refs/heads/}" ;;
+              refs/tags/*) REF="${REF#refs/tags/}" ;;
+            esac
+            KIND=""
           fi
-          TAG="${TAG#refs/tags/}"
-          case "$TAG" in
-            *[!A-Za-z0-9._-]*)
+          case "$REF" in
+            *[!A-Za-z0-9._/-]*)
               echo "Unsupported bitkit ref." >&2
               exit 1
               ;;
           esac
-          RELEASE_TAG="bitkit-${TAG}"
+          enc="$(printf '%s' "$REF" | jq -sRr @uri)"
+          if ! SHA="$(gh api "repos/synonymdev/bitkit-android/commits/${enc}" --jq .sha)"; then
+            echo "Could not resolve synonymdev/bitkit-android ref '$REF'." >&2
+            exit 1
+          fi
+          case "$SHA" in
+            *[!0-9a-f]*|'')
+              echo "Could not resolve synonymdev/bitkit-android ref '$REF'." >&2
+              exit 1
+              ;;
+          esac
+          if [ -z "$KIND" ]; then
+            if gh api "repos/synonymdev/bitkit-android/git/ref/tags/${enc}" --jq .ref >/dev/null 2>&1; then
+              KIND=tag
+            elif gh api "repos/synonymdev/bitkit-android/git/ref/heads/${enc}" --jq .ref >/dev/null 2>&1; then
+              KIND=branch
+            else
+              KIND=commit
+            fi
+          fi
+          safe="$(printf '%s' "$REF" | tr '/' '-')"
+          short="${SHA:0:9}"
+          if [ "$KIND" = "tag" ]; then
+            RELEASE_TAG="bitkit-${safe}"
+          elif [ "$KIND" = "branch" ]; then
+            RELEASE_TAG="bitkit-${safe}-${short}"
+          else
+            RELEASE_TAG="bitkit-${short}"
+          fi
           {
-            echo "bitkit_tag=$TAG"
+            echo "bitkit_tag=$REF"
+            echo "bitkit_sha=$SHA"
             echo "release_tag=$RELEASE_TAG"
             echo "release_commit=$RELEASE_COMMIT"
           } >> "$GITHUB_OUTPUT"
+          echo "Resolved $KIND \`$REF\` to \`$SHA\`. Release \`$RELEASE_TAG\`." >> "$GITHUB_STEP_SUMMARY"
           if gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -qx 'bitkit_e2e.apk'; then
             echo "build=false" >> "$GITHUB_OUTPUT"
             echo "Release \`$RELEASE_TAG\` already has \`bitkit_e2e.apk\`. Skipping the build." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "build=true" >> "$GITHUB_OUTPUT"
-            echo "Building synonymdev/bitkit-android \`$TAG\` and publishing \`$RELEASE_TAG\`." >> "$GITHUB_STEP_SUMMARY"
+            echo "Building synonymdev/bitkit-android \`$SHA\` and publishing \`$RELEASE_TAG\`." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Check BITKIT_BUILD_TOKEN
@@ -83,7 +118,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: synonymdev/bitkit-android
-          ref: ${{ steps.plan.outputs.bitkit_tag }}
+          ref: ${{ steps.plan.outputs.bitkit_sha }}
           path: bitkit-android
           fetch-depth: 1
 
@@ -128,6 +163,7 @@ jobs:
         if: steps.plan.outputs.build == 'true'
         env:
           BITKIT_TAG: ${{ steps.plan.outputs.bitkit_tag }}
+          BITKIT_SHA: ${{ steps.plan.outputs.bitkit_sha }}
           RELEASE_TAG: ${{ steps.plan.outputs.release_tag }}
           RELEASE_COMMIT: ${{ steps.plan.outputs.release_commit }}
         run: |
@@ -140,6 +176,10 @@ jobs:
           fi
           cp "$apk" "$RUNNER_TEMP/bitkit_e2e.apk"
           sha="$(git -C bitkit-android rev-parse HEAD)"
+          if [ "$sha" != "$BITKIT_SHA" ]; then
+            echo "Checked out $sha but the plan resolved $BITKIT_SHA." >&2
+            exit 1
+          fi
           notes="$(cat <<EOF
           Regtest debug APK for synonymdev/bitkit-android \`$BITKIT_TAG\` (\`$sha\`).
 

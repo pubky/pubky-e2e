@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { paymentStepWarnMs } from '../src/lib/payment-timing';
 
 /**
  * Warns when a pubky auth took longer than 10s. The test itself stays green.
@@ -52,6 +53,147 @@ function excerptsFrom(file: string): Array<{ journey: string; lines: string[] }>
   return found;
 }
 
+type PaymentStep = {
+  spec: string;
+  name: string;
+  offsetMs: number;
+  stepMs: number;
+  excerpt: string[];
+  at: string;
+};
+
+function asSteps(value: unknown, spec: string): PaymentStep[] {
+  if (!Array.isArray(value)) return [];
+  const steps: PaymentStep[] = [];
+  for (const row of value) {
+    if (!row || typeof row !== 'object') continue;
+    const record = row as { name?: unknown; offsetMs?: unknown; stepMs?: unknown; excerpt?: unknown; at?: unknown; spec?: unknown };
+    if (typeof record.name !== 'string' || typeof record.offsetMs !== 'number' || typeof record.stepMs !== 'number') continue;
+    const excerpt = Array.isArray(record.excerpt)
+      ? record.excerpt.filter((line): line is string => typeof line === 'string' && line.length > 0 && line.length <= 220).slice(0, 12)
+      : [];
+    steps.push({
+      spec: typeof record.spec === 'string' ? record.spec : spec,
+      name: record.name,
+      offsetMs: record.offsetMs,
+      stepMs: record.stepMs,
+      excerpt,
+      at: typeof record.at === 'string' ? record.at : '',
+    });
+  }
+  return steps;
+}
+
+function paymentSteps(): PaymentStep[] {
+  const jsonl = path.resolve('artifacts', 'paykit', 'milestones.jsonl');
+  if (fs.existsSync(jsonl)) {
+    const steps: PaymentStep[] = [];
+    for (const line of fs.readFileSync(jsonl, 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        steps.push(...asSteps([JSON.parse(line)], 'run'));
+      } catch {
+        // A torn line is ignored. The timing.json copy is the fallback when the log is empty.
+      }
+    }
+    if (steps.length > 0) return steps;
+  }
+  const root = path.resolve('artifacts', 'videos');
+  if (!fs.existsSync(root)) return [];
+  const steps: PaymentStep[] = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const timing = path.join(root, entry.name, 'timing.json');
+    if (!fs.existsSync(timing)) continue;
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(timing, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || !('paymentMilestones' in parsed)) continue;
+      const milestones = (parsed as { paymentMilestones?: unknown }).paymentMilestones;
+      const logs = (parsed as { paymentLogExcerpt?: unknown }).paymentLogExcerpt;
+      const rows = asSteps(milestones, entry.name);
+      if (logs && typeof logs === 'object') {
+        for (const row of rows) {
+          const excerpt = (logs as Record<string, unknown>)[row.name];
+          if (!Array.isArray(excerpt)) continue;
+          row.excerpt = excerpt
+            .filter((line): line is string => typeof line === 'string' && line.length > 0 && line.length <= 220)
+            .slice(0, 12);
+        }
+      }
+      steps.push(...rows);
+    } catch {
+      // Unreadable timing is skipped.
+    }
+  }
+  return steps;
+}
+
+function sequences(steps: PaymentStep[]): PaymentStep[][] {
+  const groups: PaymentStep[][] = [];
+  let current: PaymentStep[] = [];
+  for (const step of steps) {
+    const previous = current.at(-1);
+    const clockReset = previous !== undefined && step.offsetMs + 1_000 < previous.offsetMs;
+    const specChanged = previous !== undefined && step.spec !== previous.spec;
+    if (clockReset || specChanged) {
+      groups.push(current);
+      current = [];
+    }
+    current.push(step);
+  }
+  if (current.length > 0) groups.push(current);
+  return groups;
+}
+
+function reportPayments(): void {
+  const steps = paymentSteps();
+  if (steps.length === 0) return;
+  const threshold = paymentStepWarnMs();
+  const thresholdSeconds = Math.ceil(threshold / 1000);
+  const summary = process.env.GITHUB_STEP_SUMMARY;
+  const write = (line: string): void => {
+    console.log(line);
+    if (summary) fs.appendFileSync(summary, `${line}\n`);
+  };
+  write('');
+  write('## Payment steps');
+  write('');
+  write(
+    `Buyer purchase payment steps are timed from the checkout Pay click. A receiving step is timed from the start of the sell-page wait. A step over ${thresholdSeconds}s is slow and still passes. The test does not background Bitkit, pull to refresh, or open the payment bell. It taps Continue or Pay only when that control is already on screen, swipes the slider (up to 3 times), and opens activity to read whether the row still says Confirms in.`,
+  );
+  write('');
+  const receiving = steps.filter((step) => /receiving/i.test(step.name));
+  const payment = steps.filter((step) => !/receiving/i.test(step.name));
+  const groups = [...sequences(receiving), ...sequences(payment)];
+  for (const group of groups) {
+    const started = group[0]?.at || group[0]?.spec || 'run';
+    write(`### ${group[0]?.spec ?? 'run'} ${started}`);
+    write('');
+    write('| Step | This step | From clock start | Flag |');
+    write('| --- | ---: | ---: | --- |');
+    for (const step of group) {
+      const stepSeconds = Math.max(0, Math.ceil(step.stepMs / 1000));
+      const fromStart = Math.max(0, Math.ceil(step.offsetMs / 1000));
+      const flag = step.stepMs > threshold ? 'slow' : '';
+      write(`| ${step.name} | ${stepSeconds}s | ${fromStart}s | ${flag} |`);
+    }
+    write('');
+    for (const step of group) {
+      if (step.stepMs <= threshold) continue;
+      const stepSeconds = Math.max(1, Math.ceil(step.stepMs / 1000));
+      console.log(`::warning::${step.name} took ${stepSeconds}s (threshold ${thresholdSeconds}s).`);
+      if (summary) fs.appendFileSync(summary, `${step.name} took ${stepSeconds}s (threshold ${thresholdSeconds}s).\n`);
+      write(`${step.name} logcat`);
+      if (step.excerpt.length === 0) {
+        write('No Paykit, payment-request, LDK, or relay lines in this window.');
+        continue;
+      }
+      for (const line of step.excerpt.slice(0, 8)) write(line);
+      write('');
+    }
+  }
+}
+
 function main(): void {
   const root = path.resolve('artifacts', 'videos');
   const slow: string[] = [];
@@ -102,6 +244,7 @@ function main(): void {
       if (summary) fs.appendFileSync(summary, `${line}\n`);
     }
   }
+  reportPayments();
 }
 
 main();

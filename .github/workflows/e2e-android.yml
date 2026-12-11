@@ -31,6 +31,7 @@ permissions:
 # One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
 # Stability sample 3.
 # One emulator. The same seeds must not restore on two devices at once.
+# The buyer purchase is confirmed by a second first-attempt run.
 concurrency:
   group: e2e-android-bitkit-seeds
   cancel-in-progress: false
@@ -38,7 +39,7 @@ concurrency:
 jobs:
   e2e-android:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       PUBKY_APP_BASE_URL: https://staging.pubky.app
       BACKEND: regtest
@@ -54,6 +55,7 @@ jobs:
       STAGING_SMS_NUMBER: ${{ secrets.STAGING_SMS_NUMBER }}
       STAGING_SMS_CODE: ${{ secrets.STAGING_SMS_CODE }}
       BITKIT_SELLER_SEED: ${{ secrets.BITKIT_SELLER_SEED }}
+      BITKIT_BUYER_SEED: ${{ secrets.BITKIT_BUYER_SEED }}
       BLOCKTANK_REGTEST_AUTH: ${{ secrets.BLOCKTANK_REGTEST_AUTH }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -180,7 +182,7 @@ jobs:
       - name: Run Android tests
         id: j2
         continue-on-error: true
-        timeout-minutes: 60
+        timeout-minutes: 100
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -197,11 +199,14 @@ jobs:
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
+          # A step over 30s is warned. Each step may wait up to 5 minutes before it fails.
+          PAYMENT_STEP_WARN_MS: "30000"
+          PAYMENT_STEP_TIMEOUT_MS: "300000"
 
       - name: Rerun Android tests once
         id: j2_retry
         if: steps.j2.outcome == 'failure'
-        timeout-minutes: 60
+        timeout-minutes: 100
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -218,6 +223,8 @@ jobs:
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
+          PAYMENT_STEP_WARN_MS: "30000"
+          PAYMENT_STEP_TIMEOUT_MS: "300000"
 
       - name: Summarise attempts
         if: always()
@@ -249,10 +256,20 @@ jobs:
         if: always()
         run: npm run videos:check
 
-      - name: Report slow pubky auth
+      - name: Report auth and payment timing
         if: always()
+        env:
+          PAYMENT_STEP_WARN_MS: "30000"
         run: npx tsx scripts/report-auth-timing.ts
 
+      - name: Upload Paykit traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-paykit-${{ github.run_attempt }}
+          path: artifacts/paykit/**
+          if-no-files-found: ignore
+          retention-days: 5
 
       - name: Upload restore notes
         if: always()
@@ -269,15 +286,6 @@ jobs:
         with:
           name: video-signup-sms-bitkit
           path: artifacts/videos/signup-sms-bitkit/signup-sms-bitkit.mp4
-          if-no-files-found: ignore
-          retention-days: 5
-
-      - name: Upload seller listing video
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: video-seller-listing-bitkit
-          path: artifacts/videos/seller-listing-bitkit/seller-listing-bitkit.mp4
           if-no-files-found: ignore
           retention-days: 5
 
@@ -298,21 +306,6 @@ jobs:
           path: |
             artifacts/videos/signup-sms-bitkit/**
             !artifacts/videos/signup-sms-bitkit/signup-sms-bitkit.mp4
-            artifacts/web/**
-            artifacts/paykit/**
-            artifacts/restore/**
-            artifacts/device/**
-          if-no-files-found: ignore
-          retention-days: 5
-
-      - name: Upload seller listing debug
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: debug-seller-listing-bitkit
-          path: |
-            artifacts/videos/seller-listing-bitkit/**
-            !artifacts/videos/seller-listing-bitkit/seller-listing-bitkit.mp4
             artifacts/web/**
             artifacts/paykit/**
             artifacts/restore/**

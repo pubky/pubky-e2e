@@ -1,11 +1,23 @@
 import type { BrowserContext, Page } from 'playwright-core';
 import { authorisePubkyLink, dismissPubkySheet, noteWebReachedSignedIn } from '../device/bitkit-auth';
+import { clearBitkitLogcat, savePaymentWindowLogcat } from '../device/bitkit-log';
 import { requireJ3Env, type J2Env } from '../lib/env';
+import { paymentStepTimeoutMs } from '../lib/payment-timing';
 import { keepAppiumAlive } from '../lib/session';
+import { notePaymentMilestone, runStep } from '../lib/videos';
 import type { StagingBrowser } from '../web/browser';
 import { startSignUp } from '../web/pages/landing';
 import { chooseBitkit, copySignupGrant, finishOnboarding, submitSmsCode, waitForProfileStep } from '../web/pages/onboarding';
-import { copyShopAuthLink, enableShopReceiving, openShopPath, publishListing, saveDigitalDeliveryText, shopFrame } from '../web/pages/shop';
+import {
+  bitcoinReceivingStatus,
+  copyShopAuthLink,
+  enableShopReceiving,
+  listingPublishBlock,
+  openShopPath,
+  publishListing,
+  saveDigitalDeliveryText,
+  shopFrame,
+} from '../web/pages/shop';
 import { copySignInGrant, openSignIn } from '../web/pages/signin';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -41,7 +53,7 @@ async function signedIn(page: Page): Promise<boolean> {
   return false;
 }
 
-async function signUpPubkyWithSms(page: Page, env: J2Env, profileName: string, logPrefix: string): Promise<void> {
+export async function signUpPubkyWithSms(page: Page, env: J2Env, profileName: string, logPrefix: string): Promise<void> {
   console.log(`${logPrefix}: this identity is not registered, signing up with SMS`);
   await startSignUp(page, env.pubkyAppBaseUrl);
   await submitSmsCode(page, env.smsNumber, env.smsCode);
@@ -55,7 +67,12 @@ async function signUpPubkyWithSms(page: Page, env: J2Env, profileName: string, l
 }
 
 /** Signs the open Bitkit wallet into staging, creating the account with SMS when it is new. */
-export async function signInPubkyWithBitkit(page: Page, profileName: string, logPrefix: string): Promise<void> {
+export async function signInPubkyWithBitkit(
+  page: Page,
+  profileName: string,
+  logPrefix: string,
+  options?: { allowSignup?: boolean },
+): Promise<void> {
   const env = requireJ3Env();
   let stopKeepAlive: (() => void) | undefined;
   let registered = false;
@@ -85,7 +102,14 @@ export async function signInPubkyWithBitkit(page: Page, profileName: string, log
         stopKeepAlive = undefined;
       }
     }
-    if (!registered) await signUpPubkyWithSms(page, env, profileName, logPrefix);
+    if (!registered) {
+      if (options?.allowSignup === false) {
+        throw new Error(
+          'Bitkit stayed on Authorizing after the approval was sent. The relay did not confirm the sign-in.',
+        );
+      }
+      await signUpPubkyWithSms(page, env, profileName, logPrefix);
+    }
     if (new URL(page.url()).pathname.includes('/onboarding/profile')) {
       await finishOnboarding(page, profileName, 'Signed up by pubky-e2e');
     }
@@ -98,45 +122,133 @@ export async function signInPubkyWithBitkit(page: Page, profileName: string, log
  * The Bitkit wallet already on the device publishes one digital listing.
  * The browser stays open so a later step can read the seller's orders.
  */
+async function connectReceiving(
+  web: StagingBrowser,
+  title: string,
+  logPrefix: string,
+  pauseKeepAlive: () => void,
+  resumeKeepAlive: () => void,
+): Promise<string> {
+  const env = requireJ3Env();
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let receiving: 'already' | 'needs-approval';
+    try {
+      receiving = await enableShopReceiving(web.page);
+    } catch (error) {
+      if (attempt === 2) throw error;
+      console.log(`${logPrefix}: Bitcoin receiving was not ready. Opening settings again.`);
+      await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
+      continue;
+    }
+    if (receiving === 'already') return 'already connected';
+    let claim: string;
+    try {
+      claim = await copyShopAuthLink(web.page);
+    } catch (error) {
+      if (attempt === 2) throw error;
+      console.log(`${logPrefix}: the Bitkit approval link was not on the settings page. Opening it again.`);
+      await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
+      continue;
+    }
+    pauseKeepAlive();
+    await authorisePubkyLink(claim, title, { page: web.page, journey: `${logPrefix} shop` });
+    resumeKeepAlive();
+    await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
+  }
+  return 'approval finished';
+}
+
+async function waitForPaymentMethod(web: StagingBrowser, logPrefix: string): Promise<string> {
+  const env = requireJ3Env();
+  const sellStarted = Date.now();
+  clearBitkitLogcat();
+  const counts = new Map<string, number>();
+  let lastStatus = '';
+  let sellReady = false;
+  const deadline = sellStarted + paymentStepTimeoutMs();
+  while (Date.now() < deadline) {
+    await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/sell');
+    const block = await listingPublishBlock(web.page);
+    console.log(`${logPrefix}: ${new Date().toISOString()} sell page ${block ?? 'ready'}`);
+    if (!block) {
+      sellReady = true;
+      lastStatus = await bitcoinReceivingStatus(web.page);
+      break;
+    }
+    counts.set(block, (counts.get(block) ?? 0) + 1);
+    if (block === 'paykit-unreachable') {
+      await web.page.waitForTimeout(3_000);
+      continue;
+    }
+    await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
+    lastStatus = await bitcoinReceivingStatus(web.page);
+    console.log(`${logPrefix}: bitcoin status "${lastStatus || 'hidden'}"`);
+    if (!lastStatus.includes('connected')) {
+      try {
+        const receiving = await enableShopReceiving(web.page);
+        console.log(`${logPrefix}: receiving step returned ${receiving}`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'receiving step failed';
+        console.log(`${logPrefix}: ${message}`);
+      }
+    }
+    await web.page.waitForTimeout(2_000);
+  }
+  const blocked = [...counts.entries()].map(([name, count]) => `${name} x${count}`).join(', ');
+  const note = [blocked, `bitcoin status ${lastStatus || 'hidden'}`].filter(Boolean).join('; ');
+  const lines = savePaymentWindowLogcat(`${logPrefix} payment method wait`);
+  notePaymentMilestone(`${logPrefix}: payment method wait`, Date.now() - sellStarted, Date.now() - sellStarted, lines);
+  if (!sellReady) {
+    throw new Error(`sell page still blocked (${note || 'unknown'})`);
+  }
+  return note || 'ready';
+}
+
 export async function signInSellerAndPublish(
   web: StagingBrowser,
   title: string,
   logPrefix: string,
 ): Promise<PublishedListing> {
   const env = requireJ3Env();
-  await signInPubkyWithBitkit(web.page, title, logPrefix);
+  await runStep(`${logPrefix}: sign in`, () => signInPubkyWithBitkit(web.page, title, logPrefix));
 
-  console.log(`${logPrefix}: enable Bitkit receiving in the shop`);
   let stopKeepAlive: (() => void) | undefined;
   try {
     stopKeepAlive = keepAppiumAlive();
-    await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const receiving = await enableShopReceiving(web.page);
-      if (receiving === 'already') break;
-      const claim = await copyShopAuthLink(web.page);
-      stopKeepAlive();
-      stopKeepAlive = undefined;
-      await authorisePubkyLink(claim, title, { page: web.page, journey: `${logPrefix} shop` });
-      stopKeepAlive = keepAppiumAlive();
+    await runStep(`${logPrefix}: connect receiving`, async () => {
       await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
-    }
+      const initial = await bitcoinReceivingStatus(web.page);
+      if (initial.includes('connected')) return 'already connected';
+      return connectReceiving(
+        web,
+        title,
+        logPrefix,
+        () => {
+          stopKeepAlive?.();
+          stopKeepAlive = undefined;
+        },
+        () => {
+          stopKeepAlive = keepAppiumAlive();
+        },
+      );
+    }, (note) => note);
 
-    console.log(`${logPrefix}: publish the listing`);
-    await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/sell');
-    await publishListing(web.page, title);
-    await web.page.waitForURL((url) => url.pathname.includes('/marketplace/listing/'), { timeout: 120_000 });
-    if (web.page.url().includes('/edit')) {
-      console.log(`${logPrefix}: save the text buyers receive`);
-      await saveDigitalDeliveryText(web.page, 'Delivered by pubky-e2e.');
-    }
-    const listingUrl = publicListingUrl(web.page.url());
-    const publishedUrl = new URL(listingUrl);
-    const parts = publishedUrl.pathname.split('/').filter(Boolean);
-    const sellerPubky = parts.at(-2) ?? '';
-    console.log(`${logPrefix}: published ${publishedUrl.pathname}`);
-    await assertPublicListing(web, listingUrl, title);
-    return { listingUrl, listingPath: publishedUrl.pathname, sellerPubky };
+    await runStep(`${logPrefix}: payment method wait`, () => waitForPaymentMethod(web, logPrefix), (note) => note);
+
+    return await runStep(`${logPrefix}: publish listing`, async () => {
+      await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/sell');
+      await publishListing(web.page, title);
+      await web.page.waitForURL((url) => url.pathname.includes('/marketplace/listing/'), { timeout: 120_000 });
+      if (web.page.url().includes('/edit')) {
+        await saveDigitalDeliveryText(web.page, 'Delivered by pubky-e2e.');
+      }
+      const listingUrl = publicListingUrl(web.page.url());
+      const publishedUrl = new URL(listingUrl);
+      const parts = publishedUrl.pathname.split('/').filter(Boolean);
+      const sellerPubky = parts.at(-2) ?? '';
+      await assertPublicListing(web, listingUrl, title);
+      return { listingUrl, listingPath: publishedUrl.pathname, sellerPubky };
+    }, (listing) => listing.listingPath);
   } finally {
     stopKeepAlive?.();
   }
