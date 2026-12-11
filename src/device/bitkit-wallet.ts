@@ -200,13 +200,14 @@ function armSeedRedaction(): void {
   let openedAt: number | undefined;
   (globalThis as { __pubkySeedRedaction?: (phase: 'start' | 'end') => void }).__pubkySeedRedaction = (phase) => {
     if (phase === 'start') {
-      openedAt = Date.now() - 250;
+      // Screen recording timestamps lag the wall clock, so the cut has to start early.
+      openedAt = Date.now() - 12_000;
       return;
     }
     if (openedAt === undefined) return;
     const start = openedAt;
     openedAt = undefined;
-    markRedaction('android', start, Date.now() + 400, 'seed entry removed');
+    markRedaction('android', start, Date.now() + 3_000, 'seed entry removed');
     noteVideoReveal(Date.now());
   };
 }
