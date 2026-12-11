@@ -160,7 +160,7 @@ describe('Marketplace sell and buy in Bitkit', () => {
     const listing = await signInSellerAndPublish(seller, title, 'seller');
     cleanup.listingPath = listing.listingPath;
     const storagePath = path.resolve('artifacts', 'seller-session.json');
-    await seller.context.storageState({ path: storagePath });
+    await seller.context.storageState({ path: storagePath, indexedDB: true });
     cleanup.storagePath = storagePath;
     await seller.close();
     cleanup.seller = undefined;
