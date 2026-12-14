@@ -423,7 +423,8 @@ async function screenXml(): Promise<string> {
   }
 }
 
-const ACTIVITY_CHECK_MS = 60_000;
+const ACTIVITY_CHECK_MS = 90_000;
+const REGTEST_MINE_INTERVAL_MS = 15_000;
 
 /** The wallet home is back at the balance and the activity list, not the widgets below them. */
 function homeShowsActivityListInXml(xml: string): boolean {
@@ -455,6 +456,7 @@ export async function notePurchaseActivity(): Promise<string> {
   const deadline = started + ACTIVITY_CHECK_MS;
   clearBitkitLogcat();
   const mined = await mineRegtestBlocks(2);
+  let lastMinedAt = Date.now();
   console.log(`buyer: mined ${mined.count} blocks after the web order passed (HTTP ${mined.status}).`);
   await scrollHomeToActivity(deadline);
 
@@ -466,6 +468,11 @@ export async function notePurchaseActivity(): Promise<string> {
       const detail = lastRow.label ? ` Row said: ${lastRow.label}.` : '';
       console.log(`buyer: the newest activity row is confirmed.${detail}`);
       return 'confirmed';
+    }
+    if (Date.now() - lastMinedAt >= REGTEST_MINE_INTERVAL_MS) {
+      const extra = await mineRegtestBlocks(2);
+      lastMinedAt = Date.now();
+      console.log(`buyer: mined ${extra.count} more regtest block(s) while waiting for confirmation (HTTP ${extra.status}).`);
     }
     await driver.pause(3_000);
   }

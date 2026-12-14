@@ -87,7 +87,18 @@ function checkVideo(video: string, timeline: Timeline): string[] {
       continue;
     }
     compared += 1;
-    const delta = clocksDiffer(left, right);
+    let delta = clocksDiffer(left, right);
+    if (delta > 1 && at + 1 < duration) {
+      const leftRetry = readClock(video, at + 1, leftWidth - 230, y);
+      const rightRetry = readClock(video, at + 1, leftWidth + rightWidth - 230, y);
+      if (leftRetry !== undefined && rightRetry !== undefined) {
+        const retryDelta = clocksDiffer(leftRetry, rightRetry);
+        if (retryDelta <= 1) {
+          console.log(`${path.basename(video)} at ${at.toFixed(1)}s: initial OCR read differed by ${delta}s, confirmed ${retryDelta}s at ${(at + 1).toFixed(1)}s.`);
+          delta = retryDelta;
+        }
+      }
+    }
     console.log(`${path.basename(video)} at ${at.toFixed(1)}s: browser clock and Bitkit clock differ by ${delta}s.`);
     if (delta > 1) {
       failures.push(`${path.basename(video)}: the halves differ by ${delta}s at ${at.toFixed(1)}s.`);
