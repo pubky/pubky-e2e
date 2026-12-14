@@ -126,7 +126,7 @@ jobs:
           else
             tag="$(
               gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-                --jq '[.[] | select(.draft | not) | select(.tag_name | startswith("bitkit-")) | select(any(.assets[]; .name == "bitkit_e2e.apk"))][0].tag_name // ""'
+                --jq '[.[] | select(.draft | not) | select(.prerelease | not) | select(.tag_name | startswith("bitkit-")) | select(any(.assets[]; .name == "bitkit_e2e.apk"))][0].tag_name // ""'
             )"
           fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
