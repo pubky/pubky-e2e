@@ -106,97 +106,128 @@ function hstack(left: string, right: string, output: string, font: string | unde
   return fileOk(output);
 }
 
+function removeRawRecordings(directory: string): void {
+  if (!fs.existsSync(directory)) return;
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const isRawFile =
+      entry.isFile() && (/^android-.*\.mp4$/.test(entry.name) || /^browser-.*\.webm$/.test(entry.name));
+    const isScratch = entry.isDirectory() && entry.name.startsWith('.scratch-');
+    if (isRawFile || isScratch) {
+      fs.rmSync(path.join(directory, entry.name), { recursive: true, force: true });
+    }
+  }
+}
+
 function combineSpec(directory: string): void {
-  const timing = readTiming(path.join(directory, 'timing.json'));
-  if (!timing?.android || typeof timing.androidStartedAtMs !== 'number') return;
-  const cuts = readCuts(directory);
-  if (cuts === 'malformed') {
-    throw new Error(`${path.basename(directory)}: a redaction window was malformed, so the recordings were not published.`);
-  }
-  const androidPath = path.join(directory, timing.android);
-  const android = anchorFile({
-    file: androidPath,
-    startedAtMs: timing.androidStartedAtMs,
-    endedAtMs: timing.androidEndedAtMs,
-    label: 'Bitkit',
-  });
-  if (!android || !fileOk(androidPath)) {
-    warn(`${path.basename(directory)} has no Android recording to combine.`);
-    return;
-  }
-  if (android.lagMs > 1000) {
-    console.log(
-      `${path.basename(directory)}: Android's first frame is ${(android.lagMs / 1000).toFixed(1)}s after the start call. The track is anchored to when recording stopped.`,
-    );
-  }
-  const segments = (timing.browserSegments ?? []).filter((segment) => segment.file);
-  const browserSources = segments.length > 0
-    ? segments
-    : timing.browser && typeof timing.browserStartedAtMs === 'number'
-      ? [{ file: timing.browser, startedAtMs: timing.browserStartedAtMs, label: 'Browser' }]
-      : [];
-  const browsers = browserSources.flatMap((segment) => {
-    const anchored = anchorFile({
-      file: path.join(directory, segment.file),
-      startedAtMs: segment.startedAtMs,
-      endedAtMs: segment.endedAtMs,
-      label: segment.label,
+  try {
+    const timing = readTiming(path.join(directory, 'timing.json'));
+    if (!timing) return;
+    const cuts = readCuts(directory);
+    if (cuts === 'malformed') {
+      throw new Error(`${path.basename(directory)}: a redaction window was malformed, so the recordings were not published.`);
+    }
+    const androidPath = timing.android ? path.join(directory, timing.android) : '';
+    const android =
+      androidPath && typeof timing.androidStartedAtMs === 'number'
+        ? anchorFile({
+          file: androidPath,
+          startedAtMs: timing.androidStartedAtMs,
+          endedAtMs: timing.androidEndedAtMs,
+          label: 'Bitkit',
+        })
+        : undefined;
+    const hasAndroid = Boolean(android && fileOk(androidPath));
+    if (hasAndroid && android && android.lagMs > 1000) {
+      console.log(
+        `${path.basename(directory)}: Android's first frame is ${(android.lagMs / 1000).toFixed(1)}s after the start call. The track is anchored to when recording stopped.`,
+      );
+    }
+    const segments = (timing.browserSegments ?? []).filter((segment) => segment.file);
+    const browserSources = segments.length > 0
+      ? segments
+      : timing.browser && typeof timing.browserStartedAtMs === 'number'
+        ? [{ file: timing.browser, startedAtMs: timing.browserStartedAtMs, label: 'Browser' }]
+        : [];
+    const browsers = browserSources.flatMap((segment) => {
+      const anchored = anchorFile({
+        file: path.join(directory, segment.file),
+        startedAtMs: segment.startedAtMs,
+        endedAtMs: segment.endedAtMs,
+        label: segment.label,
+      });
+      return anchored && fileOk(anchored.file) ? [anchored] : [];
     });
-    return anchored && fileOk(anchored.file) ? [anchored] : [];
-  });
-  if (browsers.length === 0) {
-    warn(`${path.basename(directory)} has no browser recording to combine.`);
-    return;
-  }
-  const originMs = timelineOrigin(android.startMs, timing.revealAtMs, cuts);
-  const endMs = Math.max(android.endMs, ...browsers.map((browser) => browser.endMs));
-  const spans = timelineSpans(originMs, endMs, cuts);
-  const font = findFont();
-  const height = 720;
-  const androidWidth = sideWidth(android.file, height);
-  const browserWidth = sideWidth(browsers[0].file, height);
-  const androidOut = path.join(directory, 'timeline-android.mp4');
-  const browserOut = path.join(directory, 'timeline-browser.mp4');
-  const androidOk = renderTimeline({ inputs: [android], spans, output: androidOut, width: androidWidth, height, font });
-  const browserOk = renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, font });
-  if (!androidOk || !browserOk) {
-    throw new Error(`${path.basename(directory)}: the shared timeline could not be rendered, so the recordings were not published.`);
-  }
-  const androidDuration = probeDurationMs(androidOut);
-  const browserDuration = probeDurationMs(browserOut);
-  if (
-    androidDuration === undefined
-    || browserDuration === undefined
-    || Math.abs(androidDuration - browserDuration) > 500
-  ) {
-    throw new Error(
-      `${path.basename(directory)}: the two halves are ${((Math.abs((androidDuration ?? 0) - (browserDuration ?? 0))) / 1000).toFixed(1)}s different in length, so the recordings were not published.`,
+    const font = findFont();
+    const height = 720;
+    const androidOut = path.join(directory, 'timeline-android.mp4');
+    const browserOut = path.join(directory, 'timeline-browser.mp4');
+
+    if (!hasAndroid && browsers.length === 0) {
+      warn(`${path.basename(directory)} has no recordings to combine.`);
+      return;
+    }
+    if (!hasAndroid || !android) {
+      warn(`${path.basename(directory)} has no Android recording to combine. Rendering redacted browser track only.`);
+      const originMs = timelineOrigin(browsers[0].startMs, timing.revealAtMs, cuts);
+      const endMs = Math.max(...browsers.map((browser) => browser.endMs));
+      const spans = timelineSpans(originMs, endMs, cuts);
+      const browserWidth = sideWidth(browsers[0].file, height);
+      renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, font });
+      return;
+    }
+    if (browsers.length === 0) {
+      warn(`${path.basename(directory)} has no browser recording to combine. Rendering redacted Android track only.`);
+      const originMs = timelineOrigin(android.startMs, timing.revealAtMs, cuts);
+      const spans = timelineSpans(originMs, android.endMs, cuts);
+      const androidWidth = sideWidth(android.file, height);
+      renderTimeline({ inputs: [android], spans, output: androidOut, width: androidWidth, height, font });
+      return;
+    }
+    const originMs = timelineOrigin(android.startMs, timing.revealAtMs, cuts);
+    const endMs = Math.max(android.endMs, ...browsers.map((browser) => browser.endMs));
+    const spans = timelineSpans(originMs, endMs, cuts);
+    const androidWidth = sideWidth(android.file, height);
+    const browserWidth = sideWidth(browsers[0].file, height);
+    const androidOk = renderTimeline({ inputs: [android], spans, output: androidOut, width: androidWidth, height, font });
+    const browserOk = renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, font });
+    if (!androidOk || !browserOk) {
+      throw new Error(`${path.basename(directory)}: the shared timeline could not be rendered, so the recordings were not published.`);
+    }
+    const androidDuration = probeDurationMs(androidOut);
+    const browserDuration = probeDurationMs(browserOut);
+    if (
+      androidDuration === undefined
+      || browserDuration === undefined
+      || Math.abs(androidDuration - browserDuration) > 500
+    ) {
+      throw new Error(
+        `${path.basename(directory)}: the two halves are ${((Math.abs((androidDuration ?? 0) - (browserDuration ?? 0))) / 1000).toFixed(1)}s different in length, so the recordings were not published.`,
+      );
+    }
+    const output = path.join(directory, `${path.basename(directory)}.mp4`);
+    if (!hstack(browserOut, androidOut, output, font)) {
+      throw new Error(`${path.basename(directory)}: the combined video was not written.`);
+    }
+    const markers = (timing.syncMarkers ?? []).map((marker) => ({
+      ...marker,
+      outputMs: outputTimeMs(marker.atMs, originMs, cuts),
+    }));
+    fs.writeFileSync(
+      path.join(directory, 'timeline.json'),
+      `${JSON.stringify({
+        originMs,
+        endMs,
+        height,
+        leftWidth: browserWidth,
+        rightWidth: androidWidth,
+        androidLagMs: android.lagMs,
+        markers,
+      }, null, 2)}\n`,
     );
+    console.log(`Wrote ${output} (${fs.statSync(output).size} bytes) on a shared wall clock.`);
+  } finally {
+    removeRawRecordings(directory);
   }
-  const output = path.join(directory, `${path.basename(directory)}.mp4`);
-  if (!hstack(browserOut, androidOut, output, font)) {
-    throw new Error(`${path.basename(directory)}: the combined video was not written.`);
-  }
-  const markers = (timing.syncMarkers ?? []).map((marker) => ({
-    ...marker,
-    outputMs: outputTimeMs(marker.atMs, originMs, cuts),
-  }));
-  fs.writeFileSync(
-    path.join(directory, 'timeline.json'),
-    `${JSON.stringify({
-      originMs,
-      endMs,
-      height,
-      leftWidth: browserWidth,
-      rightWidth: androidWidth,
-      androidLagMs: android.lagMs,
-      markers,
-    }, null, 2)}\n`,
-  );
-  for (const raw of [androidPath, ...browserSources.map((segment) => path.join(directory, segment.file))]) {
-    if (raw !== androidOut && raw !== browserOut) fs.rmSync(raw, { force: true });
-  }
-  console.log(`Wrote ${output} (${fs.statSync(output).size} bytes) on a shared wall clock.`);
 }
 
 function main(): void {
