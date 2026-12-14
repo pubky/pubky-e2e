@@ -6,17 +6,17 @@
 set -euo pipefail
 
 if [ -z "${PROTONVPN_WG_CONFIG:-}" ]; then
-  echo "PROTONVPN_WG_CONFIG is not set. Skipping the Proton tunnel. seller-listing-bitkit will be skipped."
-  echo "::warning::PROTONVPN_WG_CONFIG is not set. seller-listing-bitkit will be skipped."
+  echo "PROTONVPN_WG_CONFIG is not set. Skipping the Proton tunnel. marketplace-sell-buy-bitkit will be skipped."
+  echo "::warning::PROTONVPN_WG_CONFIG is not set. marketplace-sell-buy-bitkit will be skipped."
   if [ -n "${GITHUB_ENV:-}" ]; then
-    echo "SELLER_SKIP_REASON=PROTONVPN_WG_CONFIG is not set, so seller-listing-bitkit is skipped." >> "$GITHUB_ENV"
+    echo "SELLER_SKIP_REASON=PROTONVPN_WG_CONFIG is not set, so marketplace-sell-buy-bitkit is skipped." >> "$GITHUB_ENV"
   fi
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
     echo "enabled=false" >> "$GITHUB_OUTPUT"
   fi
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "## Proton egress" >> "$GITHUB_STEP_SUMMARY"
-    echo "PROTONVPN_WG_CONFIG is not set. seller-listing-bitkit is skipped." >> "$GITHUB_STEP_SUMMARY"
+    echo "PROTONVPN_WG_CONFIG is not set. marketplace-sell-buy-bitkit is skipped." >> "$GITHUB_STEP_SUMMARY"
   fi
   mkdir -p artifacts/diagnostics
   printf '%s\n' 'Proton tunnel: skipped because PROTONVPN_WG_CONFIG is unset.' > artifacts/diagnostics/proton.txt

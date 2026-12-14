@@ -7,8 +7,7 @@ What pubky-e2e already runs, and which flows are worth adding next. Ranked by th
 | Test | What is proved | Where |
 | --- | --- | --- |
 | signup-sms-bitkit | SMS sign-up on staging, approved in a fresh Bitkit wallet, pubky matches, a post is published. | PR #9 |
-| seller-listing-bitkit | Seller seed restore, Bitkit sign-in, Bitcoin receiving, a digital listing a guest can see, cleanup. Kept on PR #9 so that branch stays green on its own. | PR #9 |
-| marketplace-sell-buy-bitkit | The seller publishes one digital listing, then the buyer signs in or signs up, pays in Bitkit, and both orders show paid. One video, switching from the seller browser to the buyer browser. | PR #10 |
+| marketplace-sell-buy-bitkit | The seller publishes one digital listing, then the buyer signs in as restored `wallet1` (no SMS sign-up), pays in Bitkit, opens digital delivery text, and both scoped order cards show paid. One video, switching from the seller browser to the buyer browser. | PR #10 |
 
 CI exits through a Swiss Proton WireGuard tunnel because staging refuses selling from EU, UK, and US addresses. Each test uploads its own combined video, kept for 5 days. A small restore note is uploaded on every attempt. Logs, screenshots, page source, and the wider logcat are uploaded only when the job fails, also for 5 days.
 
@@ -20,19 +19,15 @@ The Authorize control is no longer the failure. The emulator is switched to gest
 
 Seller restore failed when a Received Bitcoin sheet covered the balance. On run 48439258293 the timeout page source was `ReceivedTransactionButton` ("Excellent!") for 1,500 sats, not Move to Spark and not a spending-balance error. The restore wait now taps that button, and a short redacted `to.bitkit.dev` note is uploaded on every attempt. The latest signup and seller-listing head passed on the first attempt. The note showed VSS restore, then LDK and Electrum. Firebase starts and reports that Google Play services are missing. Spark stays off: `BREEZ_API_KEY` and `BLOCKTANK_REGTEST_AUTH` are empty. A bare Appium `adb_shell` feature name made the server exit, so that flag is not set.
 
-The purchase passed on the first attempt in run 48490423670 (3 passing, 18m 49s), including the buyer opening the delivery text. Earlier attempts failed when the suite opened the payment-request bell over the automatic slider, or when three swipes left the slider up without `SendSuccess`. The test no longer opens the bell, backgrounds Bitkit, or pulls to refresh. Each payment step waits up to five minutes, records its time from the checkout click, and warns when a step takes longer than 30 seconds. Two first-attempt greens with that timing already landed (runs 48574033006 and 48589517941). The seller and buyer are now one test, marketplace-sell-buy-bitkit, so the buyer does not repeat a separate seller setup.
+The purchase passes on the first attempt in `marketplace-sell-buy-bitkit`, including the buyer opening and verifying the digital delivery text. When a pending Paykit request stays behind `PaymentRequestsBell` without auto-presenting `SendConfirmation`, the test waits a short ~10s grace window, logs an explicit `WARN`, and deterministically taps the matching request in the list. The test never backgrounds Bitkit or pulls to refresh, and there is no silent second payment retry. Each payment step has a tight timeout, records its time from the checkout click, and warns when slower than 30 seconds.
 
 ## Next flows
 
-### 1. Make the Bitkit swipe reach a paid order on the first attempt
+### 1. Resolve Bitkit auto-presentation of pending Paykit payment requests
 
-Risk: high. Restore can pass and the grab slider can still miss `SendSuccess`, or the request can stay in the bell. A full rerun hides that and doubles CI. Cost: medium. It is the same buyer purchase, with the slider and the payment-request list, not a new journey.
+Risk: high. Pending Paykit requests currently remain behind `PaymentRequestsBell` without auto-presenting `SendConfirmation`, requiring the E2E suite's ~10s bell fallback warning. Fixing this in `bitkit-android` will eliminate the fallback and improve real-user UX.
 
-### 2. Buyer opens the digital delivery text
-
-Risk: high for the marketplace, and the current orders page did not show Reveal text within 30s after the order was paid. Cost: low once the control is on the paid order. It extends marketplace-sell-buy-bitkit. Do not fail the paid-order check on a missing button until that screen is stable.
-
-### 3. Order lifecycle after payment
+### 2. Order lifecycle after payment
 
 Risk: high for a marketplace that ships or delivers. Mark fulfilled, confirm the buyer sees the new state, and cover a seller notification if staging shows one. Cost: medium. It needs the paid marketplace-sell-buy-bitkit order and more UI, not a new wallet.
 

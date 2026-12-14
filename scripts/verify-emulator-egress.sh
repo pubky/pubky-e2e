@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Asks the emulator which country its own traffic exits from.
 # The emulator has no curl on every image. A missing tool does not fail the job:
-# seller-listing-bitkit still reads the shop edge country, which is the check that gates selling.
+# marketplace-sell-buy-bitkit still reads the shop edge country, which is the check that gates selling.
 set -euo pipefail
 
 mkdir -p artifacts/diagnostics
@@ -20,7 +20,7 @@ elif adb shell 'toybox --list 2>/dev/null | grep -qx wget' 2>/dev/null; then
 fi
 
 if [ "$has_curl" = false ] && [ "$has_wget" = false ]; then
-  echo "Emulator image has neither curl nor toybox wget. Skipping emulator egress probe; seller-listing-bitkit still checks the shop client-region."
+  echo "Emulator image has neither curl nor toybox wget. Skipping emulator egress probe; marketplace-sell-buy-bitkit still checks the shop client-region."
   printf '%s\n' 'Emulator country check skipped: image has neither curl nor toybox wget.' > artifacts/diagnostics/emulator-exit.txt
   exit 0
 fi
@@ -40,7 +40,7 @@ for _attempt in 1 2 3 4 5; do
 done
 
 if [ -z "$country" ]; then
-  echo "Emulator country check had no curl or wget result. seller-listing-bitkit still checks the shop client-region."
+  echo "Emulator country check had no curl or wget result. marketplace-sell-buy-bitkit still checks the shop client-region."
   printf '%s\n' 'Emulator country check had no curl or wget result.' > artifacts/diagnostics/emulator-exit.txt
   exit 0
 fi

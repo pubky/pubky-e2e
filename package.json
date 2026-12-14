@@ -11,6 +11,7 @@
     "videos:combine": "tsx scripts/combine-videos.ts",
     "videos:check": "tsx scripts/check-combined-videos.ts",
     "videos:align": "tsx scripts/check-video-sync.ts",
+    "test": "node --import tsx --test test/unit/*.test.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
   },
