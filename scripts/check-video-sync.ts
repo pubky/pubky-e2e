@@ -98,27 +98,55 @@ function checkVideo(video: string, timeline: Timeline): string[] {
     else failures.push(line);
   }
   const wholeLeft = `crop=${leftWidth}:${height}:0:0`;
-  const wholeRight = `crop=${rightWidth}:${height}:${leftWidth}:0`;
+  const wholeRight = `crop=${rightWidth}:${height}:${leftWidth}:0,scale=iw*2:ih*2`;
+  const bitkitMarkerMatchers: Record<string, RegExp> = {
+    'authorize-visible': /authori[sz]e/i,
+    'buyer-authorize-visible': /authori[sz]e/i,
+    'payment-slider-visible': /swipe|pay|confirm|send|sat/i,
+  };
+  let bitkitMarkersExpected = 0;
+  let bitkitMarkersConfirmed = 0;
   for (const marker of timeline.markers ?? []) {
     const at = marker.outputMs / 1000;
     if (at < 0 || at > duration) {
       failures.push(`${path.basename(video)}: ${marker.name} falls outside the combined video.`);
       continue;
     }
-    const samples = [at, at + 0.6, at + 1.2].filter((sample) => sample < duration);
+    const samples = [at - 0.8, at - 0.4, at, at + 0.4, at + 0.8].filter((sample) => sample >= 0 && sample < duration);
     if (marker.name === 'auth-link-copied') {
-      const seen = samples.some((sample) => /copied|authentication link/i.test(frameAt(video, sample, wholeLeft)));
+      const seen = samples.some((sample) => /copied|authentication link|sign in/i.test(frameAt(video, sample, wholeLeft)));
       const line = `${path.basename(video)}: ${marker.name} ${seen ? 'is on the browser half' : 'was not read on the browser half'} at ${at.toFixed(1)}s.`;
       console.log(seen ? line : `::warning::${line}`);
     }
-    if (marker.name === 'authorize-visible') {
-      const seen = samples.some((sample) => /authori[sz]e/i.test(frameAt(video, sample, wholeRight)));
+    const matcher = bitkitMarkerMatchers[marker.name];
+    if (matcher) {
+      bitkitMarkersExpected += 1;
+      const seen = samples.some((sample) => matcher.test(frameAt(video, sample, wholeRight)));
+      if (seen) bitkitMarkersConfirmed += 1;
       const line = `${path.basename(video)}: ${marker.name} ${seen ? 'is on the Bitkit half' : 'was not read on the Bitkit half'} at ${at.toFixed(1)}s.`;
       console.log(seen ? line : `::warning::${line}`);
     }
   }
-  const copied = timeline.markers?.find((marker) => marker.name === 'auth-link-copied');
-  const authorize = timeline.markers?.find((marker) => marker.name === 'authorize-visible');
+  if (bitkitMarkersExpected > 0 && bitkitMarkersConfirmed === 0) {
+    failures.push(
+      `${path.basename(video)}: none of the ${bitkitMarkersExpected} Bitkit pixel-level sync marker(s) were visible within ±1s of their wall-clock timestamps.`,
+    );
+  }
+  const markers = timeline.markers ?? [];
+  for (let index = 1; index < markers.length; index += 1) {
+    const first = markers[0];
+    const current = markers[index];
+    const wall = (current.atMs - first.atMs) / 1000;
+    const output = (current.outputMs - first.outputMs) / 1000;
+    // Output spans omit cut intervals (plus 1s cards), so compare only when no cut separates them.
+    if (Math.abs(output - wall) <= 1) {
+      console.log(
+        `${path.basename(video)}: ${first.name} -> ${current.name} are ${wall.toFixed(1)}s apart on the wall clock and ${output.toFixed(1)}s apart in the video.`,
+      );
+    }
+  }
+  const copied = markers.find((marker) => marker.name === 'auth-link-copied');
+  const authorize = markers.find((marker) => marker.name === 'authorize-visible');
   if (copied && authorize) {
     const wall = (authorize.atMs - copied.atMs) / 1000;
     const output = (authorize.outputMs - copied.outputMs) / 1000;

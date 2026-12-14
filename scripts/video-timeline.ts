@@ -169,7 +169,7 @@ type Piece =
   | { kind: 'card'; duration: number; label: string }
   | { kind: 'media'; input: number; start: number; end: number; wallStartMs: number; caption?: string };
 
-function fillSpan(span: Span, tracks: Anchored[]): Piece[] {
+export function fillSpan(span: Span, tracks: Anchored[]): Piece[] {
   if (span.kind === 'card') return [{ kind: 'card', duration: 1, label: span.label }];
   const pieces: Piece[] = [];
   let cursor = span.startMs;
@@ -178,7 +178,7 @@ function fillSpan(span: Span, tracks: Anchored[]): Piece[] {
     .filter(({ track }) => track.endMs > span.startMs && track.startMs < span.endMs)
     .sort((left, right) => left.track.startMs - right.track.startMs);
   for (const { track, input } of covering) {
-    const from = Math.max(span.startMs, track.startMs);
+    const from = Math.max(cursor, span.startMs, track.startMs);
     const to = Math.min(span.endMs, track.endMs);
     if (from > cursor + 40) pieces.push({ kind: 'blank', duration: (from - cursor) / 1000, wallStartMs: cursor, caption: track.label });
     if (to > from + 40) {
@@ -245,14 +245,13 @@ export function renderTimeline(options: {
     const label = `[p${index}]`;
     concat.push(label);
     if (piece.kind === 'blank' || piece.kind === 'card') {
-      const text = piece.kind === 'card' ? piece.label : piece.caption ?? '';
       const epoch = piece.kind === 'blank' ? piece.wallStartMs / 1000 : 0;
-      const drawn = piece.kind === 'blank' ? clockFilter(options.font, epoch, text) : '';
-      const title = text && options.font
-        ? `,drawtext=fontfile='${ffmpegText(options.font)}':text='${ffmpegText(text)}':x=(w-text_w)/2:y=(h-text_h)/2:fontsize=32:fontcolor=white`
+      const drawn = piece.kind === 'blank' ? clockFilter(options.font, epoch, piece.caption) : '';
+      const title = piece.kind === 'card' && piece.label && options.font
+        ? `,drawtext=fontfile='${ffmpegText(options.font)}':text='${ffmpegText(piece.label)}':x=(w-text_w)/2:y=(h-text_h)/2:fontsize=32:fontcolor=white`
         : '';
       chains.push(
-        `color=c=0x111111:s=${options.width}x${options.height}:d=${piece.duration.toFixed(3)}:r=30,format=yuv420p${title}${drawn}${label}`,
+        `color=c=0x111111:s=${options.width}x${options.height}:d=${piece.duration.toFixed(3)}:r=15,format=yuv420p${title}${drawn}${label}`,
       );
       return;
     }
@@ -263,7 +262,7 @@ export function renderTimeline(options: {
     // trim ends at the last frame it is given. A timestamp hole before that end used to
     // shorten the piece and slide every later frame forward. Pad back out to the wall-clock length.
     chains.push(
-      `[i${piece.input}x${slot}]trim=start=${piece.start.toFixed(3)}:end=${piece.end.toFixed(3)},setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=${duration},trim=duration=${duration},scale=${options.width}:${options.height}:force_original_aspect_ratio=decrease,pad=${options.width}:${options.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p${drawn}${label}`,
+      `[i${piece.input}x${slot}]trim=start=${piece.start.toFixed(3)}:end=${piece.end.toFixed(3)},setpts=PTS-STARTPTS,fps=15,tpad=stop_mode=clone:stop_duration=${duration},trim=duration=${duration},scale=${options.width}:${options.height}:force_original_aspect_ratio=decrease,pad=${options.width}:${options.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p${drawn}${label}`,
     );
   });
   chains.push(`${concat.join('')}concat=n=${concat.length}:v=1:a=0[v]`);
@@ -274,6 +273,7 @@ export function renderTimeline(options: {
     '-map', '[v]',
     '-an',
     '-c:v', 'libx264',
+    '-preset', 'ultrafast',
     '-pix_fmt', 'yuv420p',
     '-movflags', '+faststart',
     options.output,

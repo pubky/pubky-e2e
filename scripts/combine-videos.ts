@@ -96,7 +96,17 @@ function hstack(left: string, right: string, output: string, font: string | unde
   const filter = `${label('pubky-app (Chromium)', '0:v', 'left')};${label('Bitkit (Android)', '1:v', 'right')};[left][right]hstack=inputs=2[v]`;
   const result = spawnSync(
     'ffmpeg',
-    ['-y', '-i', left, '-i', right, '-filter_complex', filter, '-map', '[v]', '-an', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', output],
+    [
+      '-y', '-i', left, '-i', right,
+      '-filter_complex', filter,
+      '-map', '[v]',
+      '-an',
+      '-c:v', 'libx264',
+      '-preset', 'veryfast',
+      '-pix_fmt', 'yuv420p',
+      '-movflags', '+faststart',
+      output,
+    ],
     { encoding: 'utf8' },
   );
   if (result.status !== 0) {
