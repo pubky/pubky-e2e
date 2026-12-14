@@ -18,6 +18,7 @@ on:
       - test/**
       - scripts/**
       - wdio.android.conf.ts
+      - eslint.config.mjs
       - tsconfig.json
       - tsconfig.wdio.json
       - package.json
@@ -36,6 +37,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  checks:
+    name: Lint & typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Fetch Bitkit E2E helpers
+        run: bash scripts/fetch-bitkit-e2e.sh
+
+      - name: Typecheck WDIO specs
+        run: npx tsc --noEmit -p tsconfig.wdio.json
+
   e2e-android:
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -182,7 +212,7 @@ jobs:
           script: echo "Generated AVD snapshot for caching."
 
       - name: Run Android tests
-        id: j2
+        id: android_e2e
         continue-on-error: true
         timeout-minutes: 60
         uses: reactivecircus/android-emulator-runner@v2
@@ -203,8 +233,8 @@ jobs:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
 
       - name: Rerun Android tests once
-        id: j2_retry
-        if: steps.j2.outcome == 'failure'
+        id: android_e2e_retry
+        if: steps.android_e2e.outcome == 'failure'
         timeout-minutes: 60
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -228,11 +258,11 @@ jobs:
         run: |
           {
             echo "## Suite attempts"
-            echo "First attempt: ${{ steps.j2.outcome }}"
-            if [ "${{ steps.j2.outcome }}" = "success" ]; then
+            echo "First attempt: ${{ steps.android_e2e.outcome }}"
+            if [ "${{ steps.android_e2e.outcome }}" = "success" ]; then
               echo "Rerun: not needed"
             else
-              echo "Rerun: ${{ steps.j2_retry.outcome }}"
+              echo "Rerun: ${{ steps.android_e2e_retry.outcome }}"
               echo "One rerun is allowed so a single emulator hiccup is visible. There is no third attempt."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -306,6 +336,9 @@ jobs:
           path: |
             artifacts/videos/signup-sms-bitkit/**
             !artifacts/videos/signup-sms-bitkit/signup-sms-bitkit.mp4
+            !artifacts/videos/signup-sms-bitkit/android-*.mp4
+            !artifacts/videos/signup-sms-bitkit/browser-*.webm
+            !artifacts/videos/signup-sms-bitkit/.scratch-*
             artifacts/web/**
             artifacts/paykit/**
             artifacts/restore/**
@@ -321,6 +354,9 @@ jobs:
           path: |
             artifacts/videos/seller-listing-bitkit/**
             !artifacts/videos/seller-listing-bitkit/seller-listing-bitkit.mp4
+            !artifacts/videos/seller-listing-bitkit/android-*.mp4
+            !artifacts/videos/seller-listing-bitkit/browser-*.webm
+            !artifacts/videos/seller-listing-bitkit/.scratch-*
             artifacts/web/**
             artifacts/paykit/**
             artifacts/restore/**
@@ -336,6 +372,9 @@ jobs:
           path: |
             artifacts/videos/marketplace-sell-buy-bitkit/**
             !artifacts/videos/marketplace-sell-buy-bitkit/marketplace-sell-buy-bitkit.mp4
+            !artifacts/videos/marketplace-sell-buy-bitkit/android-*.mp4
+            !artifacts/videos/marketplace-sell-buy-bitkit/browser-*.webm
+            !artifacts/videos/marketplace-sell-buy-bitkit/.scratch-*
             artifacts/web/**
             artifacts/paykit/**
             artifacts/restore/**
