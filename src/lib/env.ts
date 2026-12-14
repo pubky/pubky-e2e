@@ -2,7 +2,7 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-/** Secrets signup-sms-bitkit needs. Values are never included in errors. */
+/** Secrets J2 needs. Values are never included in errors. */
 export const J2_SECRET_NAMES = [
   'STAGING_BASIC_AUTH_USER',
   'STAGING_BASIC_AUTH_PASS',
@@ -10,7 +10,7 @@ export const J2_SECRET_NAMES = [
   'STAGING_SMS_CODE',
 ] as const;
 
-/** Present for the shop tests. signup-sms-bitkit does not read them. */
+/** Present for later phases. J2 does not read them. */
 export const LATER_PHASE_SECRET_NAMES = [
   'BITKIT_SELLER_SEED',
   'BITKIT_BUYER_SEED',
@@ -67,7 +67,7 @@ export type J3Env = J2Env & {
   sellerSeed: string;
 };
 
-/** seller-listing-bitkit needs the signup secrets plus the seller mnemonic. The mnemonic is never included in errors. */
+/** J3 needs the J2 staging secrets plus the seller mnemonic. The mnemonic is never included in errors. */
 export function requireJ3Env(): J3Env {
   const base = requireJ2Env();
   const sellerSeed = read('BITKIT_SELLER_SEED');
@@ -85,7 +85,7 @@ export type J4Env = J3Env & {
   buyerSeed: string;
 };
 
-/** marketplace-sell-buy-bitkit needs the seller secrets plus the buyer mnemonic. The mnemonic is never included in errors. */
+/** J4 needs the seller journey plus the buyer mnemonic. The mnemonic is never included in errors. */
 export function requireJ4Env(): J4Env {
   const base = requireJ3Env();
   const buyerSeed = read('BITKIT_BUYER_SEED');

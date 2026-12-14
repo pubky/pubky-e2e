@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Asks the emulator which country its own traffic exits from.
 # The emulator has no curl on every image. A missing tool does not fail the job:
-# seller-listing and marketplace-sell-buy still read the shop edge country, which gates selling.
+# J3 still reads the shop edge country, which is the check that gates selling.
 set -euo pipefail
 
 mkdir -p artifacts/diagnostics
-if [ -n "${SELLER_SKIP_REASON:-}" ]; then
-  echo "Emulator egress check skipped. ${SELLER_SKIP_REASON}"
-  printf '%s\n' "Emulator egress check skipped. ${SELLER_SKIP_REASON}" > artifacts/diagnostics/emulator-exit.txt
+if [ -n "${J3_SKIP_REASON:-}" ]; then
+  echo "Emulator egress check skipped. ${J3_SKIP_REASON}"
+  printf '%s\n' "Emulator egress check skipped. ${J3_SKIP_REASON}" > artifacts/diagnostics/emulator-exit.txt
   exit 0
 fi
 
@@ -26,7 +26,7 @@ for _attempt in 1 2 3 4 5; do
 done
 
 if [ -z "$country" ]; then
-  echo "Emulator country check had no curl or wget result. The shop client-region check still gates selling."
+  echo "Emulator country check had no curl or wget result. J3 still checks the shop client-region."
   printf '%s\n' 'Emulator country check had no curl or wget result.' > artifacts/diagnostics/emulator-exit.txt
   exit 0
 fi
