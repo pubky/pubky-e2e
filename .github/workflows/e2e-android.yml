@@ -29,13 +29,6 @@ on:
 permissions:
   contents: read
 
-# One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
-# Stability sample 3.
-# One emulator. The same seeds must not restore on two devices at once.
-concurrency:
-  group: e2e-android-bitkit-seeds
-  cancel-in-progress: false
-
 jobs:
   checks:
     name: Lint & typecheck
@@ -67,6 +60,10 @@ jobs:
         run: npx tsc --noEmit -p tsconfig.wdio.json
 
   e2e-android:
+    # One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
+    concurrency:
+      group: e2e-android-bitkit-seeds
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
@@ -213,7 +210,6 @@ jobs:
 
       - name: Run Android tests
         id: android_e2e
-        continue-on-error: true
         timeout-minutes: 60
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -232,39 +228,12 @@ jobs:
         env:
           MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
 
-      - name: Rerun Android tests once
-        id: android_e2e_retry
-        if: steps.android_e2e.outcome == 'failure'
-        timeout-minutes: 60
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          profile: pixel_6
-          api-level: 33
-          arch: x86_64
-          avd-name: Pixel_6
-          force-avd-creation: false
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
-          script: |
-            set -euo pipefail
-            bash scripts/verify-emulator-egress.sh
-            bash scripts/hide-android-navigation.sh
-            npx tsx scripts/mine-regtest-blocks.ts 2
-            npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
-        env:
-          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
-
-      - name: Summarise attempts
+      - name: Summarise suite
         if: always()
         run: |
           {
-            echo "## Suite attempts"
-            echo "First attempt: ${{ steps.android_e2e.outcome }}"
-            if [ "${{ steps.android_e2e.outcome }}" = "success" ]; then
-              echo "Rerun: not needed"
-            else
-              echo "Rerun: ${{ steps.android_e2e_retry.outcome }}"
-              echo "One rerun is allowed so a single emulator hiccup is visible. There is no third attempt."
-            fi
+            echo "## Suite result"
+            echo "Android E2E: ${{ steps.android_e2e.outcome }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stop Proton egress
