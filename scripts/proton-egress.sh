@@ -6,17 +6,17 @@
 set -euo pipefail
 
 if [ -z "${PROTONVPN_WG_CONFIG:-}" ]; then
-  echo "PROTONVPN_WG_CONFIG is not set. Skipping the Proton tunnel. J3 will be skipped."
-  echo "::warning::PROTONVPN_WG_CONFIG is not set. J3 will be skipped."
+  echo "PROTONVPN_WG_CONFIG is not set. Skipping the Proton tunnel. The marketplace test will be skipped."
+  echo "::warning::PROTONVPN_WG_CONFIG is not set. The marketplace test will be skipped."
   if [ -n "${GITHUB_ENV:-}" ]; then
-    echo "J3_SKIP_REASON=PROTONVPN_WG_CONFIG is not set, so J3 is skipped." >> "$GITHUB_ENV"
+    echo "SELLER_SKIP_REASON=PROTONVPN_WG_CONFIG is not set, so the marketplace test is skipped." >> "$GITHUB_ENV"
   fi
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
     echo "enabled=false" >> "$GITHUB_OUTPUT"
   fi
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "## Proton egress" >> "$GITHUB_STEP_SUMMARY"
-    echo "PROTONVPN_WG_CONFIG is not set. J3 is skipped." >> "$GITHUB_STEP_SUMMARY"
+    echo "PROTONVPN_WG_CONFIG is not set. The marketplace test is skipped." >> "$GITHUB_STEP_SUMMARY"
   fi
   mkdir -p artifacts/diagnostics
   printf '%s\n' 'Proton tunnel: skipped because PROTONVPN_WG_CONFIG is unset.' > artifacts/diagnostics/proton.txt
