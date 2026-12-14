@@ -156,6 +156,10 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y fonts-dejavu-core
           fi
+          if ! command -v tesseract >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y tesseract-ocr
+          fi
           ffmpeg -version | head -n 1
 
       - name: Proton egress
@@ -248,6 +252,10 @@ jobs:
       - name: Require combined videos
         if: always()
         run: npm run videos:check
+
+      - name: Check the two halves share a wall clock
+        if: always()
+        run: npm run videos:align
 
       - name: Report slow pubky auth
         if: always()

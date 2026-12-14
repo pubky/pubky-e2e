@@ -8,7 +8,7 @@ import {
   typeText,
 } from '@bitkit/helpers/actions';
 import { clearBitkitLogcat, saveAuthWindowLogcat } from './bitkit-log';
-import { noteAuthDuration } from '../lib/videos';
+import { noteAuthDuration, noteSyncMarker } from '../lib/videos';
 
 /** Staging can sit on Authorizing for a minute and still succeed. */
 const AUTH_TIMEOUT_MS = 180_000;
@@ -72,6 +72,7 @@ export async function pressAuthorizeUntilDismissed(): Promise<void> {
   for (let attempt = 1; attempt <= 4; attempt += 1) {
     const button = await elementById('PubkyAuthAuthorize');
     await button.waitForDisplayed({ timeout: 20_000 });
+    noteSyncMarker('authorize-visible');
     const enabled = await button.getAttribute('enabled');
     if (enabled === 'false') {
       console.log('Bitkit Authorize is visible but not enabled yet.');

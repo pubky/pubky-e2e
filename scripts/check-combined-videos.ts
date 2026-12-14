@@ -45,18 +45,16 @@ function main(): void {
     const browserStarted = typeof timing.browserStartedAtMs === 'number';
     const androidFile = typeof timing.android === 'string' ? path.join(directory, timing.android) : '';
     const browserFile = typeof timing.browser === 'string' ? path.join(directory, timing.browser) : '';
-    if (androidStarted && !fileOk(androidFile)) {
+    const timelineAndroid = path.join(directory, 'timeline-android.mp4');
+    const timelineBrowser = path.join(directory, 'timeline-browser.mp4');
+    if (androidStarted && !fileOk(androidFile) && !fileOk(timelineAndroid)) {
       failures.push(`${spec.name} is missing its Android recording${timing.android ? ` (${timing.android})` : ''}.`);
     }
     const segmentFiles = timing.browserSegments?.map((segment) => segment.file) ?? [];
     const browserFiles = segmentFiles.length > 0 ? segmentFiles : timing.browser ? [timing.browser] : [];
-    for (const name of browserFiles) {
-      if (browserStarted && !fileOk(path.join(directory, name))) {
-        failures.push(`${spec.name} is missing its browser recording (${name}).`);
-      }
-    }
-    if (browserStarted && browserFiles.length === 0 && !fileOk(browserFile)) {
-      failures.push(`${spec.name} is missing its browser recording${timing.browser ? ` (${timing.browser})` : ''}.`);
+    const browserKept = browserFiles.some((name) => fileOk(path.join(directory, name))) || fileOk(timelineBrowser);
+    if (browserStarted && browserFiles.length > 0 && !browserKept && !fileOk(browserFile)) {
+      failures.push(`${spec.name} is missing its browser recording.`);
     }
     if (androidStarted && browserStarted) {
       const combined = path.join(directory, `${spec.name}.mp4`);

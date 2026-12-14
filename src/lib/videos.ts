@@ -16,10 +16,14 @@ export type RecordingTiming = {
   authDurationsMs?: Record<string, number[]>;
   /** Redacted Bitkit log lines from each auth window, per journey. */
   authLogExcerpt?: Record<string, string[][]>;
-  /** Wall clock when the first seed entry finished. The Android video opens here. */
+  /** Wall clock when stopRecordingScreen was called. The file's last frame is this instant. */
+  androidEndedAtMs?: number;
+  /** Wall clock when the first seed entry finished. The combined video opens here. */
   revealAtMs?: number;
   /** Browser recordings in order, each labelled with the profile on screen. */
   browserSegments?: Array<{ file: string; startedAtMs: number; endedAtMs?: number; label: string }>;
+  /** Wall-clock moments that must land on the same instant in both halves. */
+  syncMarkers?: Array<{ name: string; atMs: number }>;
 };
 
 type Attempt = {
@@ -212,9 +216,26 @@ export async function startAndroidRecording(): Promise<void> {
   writeTiming(attempt.directory, timing);
 }
 
+/** A moment that is visible on both screens, so the combined video can be checked against the wall clock. */
+export function noteSyncMarker(name: string, atMs = Date.now()): void {
+  if (!attempt) return;
+  const timing = readTiming(attempt.directory);
+  const markers = timing.syncMarkers ?? [];
+  if (markers.some((marker) => marker.name === name)) return;
+  markers.push({ name, atMs });
+  timing.syncMarkers = markers;
+  writeTiming(attempt.directory, timing);
+  console.log(`sync ${name} at ${new Date(atMs).toISOString()}`);
+}
+
 /** Stops the emulator recording, if one is running, and writes the mp4. Safe to call twice. */
 export async function stopAndroidRecording(): Promise<void> {
   if (!attempt?.androidStarted) return;
+  const timing = readTiming(attempt.directory);
+  if (typeof timing.androidEndedAtMs !== 'number') {
+    timing.androidEndedAtMs = Date.now();
+    writeTiming(attempt.directory, timing);
+  }
   const { directory, androidFile } = attempt;
   const payload: unknown = await driver.stopRecordingScreen();
   attempt.androidStarted = false;
