@@ -5,10 +5,6 @@
 
 const BLOCKTANK_URL = process.env.BLOCKTANK_URL ?? 'https://api.stag0.blocktank.to/blocktank/api/v2';
 
-export function blocktankAuthConfigured(): boolean {
-  return (process.env.BLOCKTANK_REGTEST_AUTH ?? '').trim().length > 0;
-}
-
 function headers(): Record<string, string> {
   const auth = (process.env.BLOCKTANK_REGTEST_AUTH ?? '').trim();
   if (!auth) {

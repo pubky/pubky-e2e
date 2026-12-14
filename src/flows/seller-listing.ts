@@ -1,5 +1,11 @@
 import type { BrowserContext, Page } from 'playwright-core';
-import { authorisePubkyLink, dismissPubkySheet, noteWebReachedSignedIn } from '../device/bitkit-auth';
+import {
+  authorisePubkyLink,
+  dismissPubkySheet,
+  noteWebReachedSignedIn,
+  nudgeMigration,
+  webShowsSignedIn,
+} from '../device/bitkit-auth';
 import { clearBitkitLogcat, savePaymentWindowLogcat } from '../device/bitkit-log';
 import { requireSellerEnv, type SignupEnv } from '../lib/env';
 import { paymentStepTimeoutMs } from '../lib/payment-timing';
@@ -20,8 +26,6 @@ import {
 } from '../web/pages/shop';
 import { copySignInGrant, openSignIn } from '../web/pages/signin';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 export type PublishedListing = {
   listingUrl: string;
   listingPath: string;
@@ -37,17 +41,12 @@ export function publicListingUrl(pageUrl: string): string {
 }
 
 async function signedIn(page: Page): Promise<boolean> {
-  const deadline = Date.now() + 180_000;
+  const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
-    const pathname = new URL(page.url()).pathname;
-    if (pathname.includes('/migration')) {
-      const confirm = page.locator('#social-migration-confirm-navigation-continue-btn');
-      const summary = page.locator('#social-migration-summary-navigation-continue-btn');
-      if (await confirm.isVisible().catch(() => false)) await confirm.click();
-      else if (await summary.isVisible().catch(() => false)) await summary.click();
-    }
+    await nudgeMigration(page);
     await noteWebReachedSignedIn(page);
-    if (pathname.includes('/home') || pathname.includes('/onboarding/profile')) return true;
+    const pathname = new URL(page.url()).pathname;
+    if (webShowsSignedIn(pathname) && !pathname.includes('/migration')) return true;
     await page.waitForTimeout(1_000);
   }
   return false;
@@ -92,7 +91,7 @@ export async function signInPubkyWithBitkit(
         console.log(
           `${logPrefix}: sign-in attempt ${attempt} did not finish (${error instanceof Error ? error.message : 'unknown error'}). Web path ${pathName}.`,
         );
-        if (pathName.includes('/home') || pathName.includes('/onboarding') || pathName.includes('/migration')) {
+        if (webShowsSignedIn(pathName)) {
           registered = await signedIn(page);
         }
         if (!registered) await dismissPubkySheet();
@@ -158,7 +157,9 @@ async function connectReceiving(
     resumeKeepAlive();
     await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
   }
-  return 'approval finished';
+  const finalStatus = await bitcoinReceivingStatus(web.page);
+  if (finalStatus.includes('connected')) return 'connected after approval';
+  throw new Error(`Shop Bitcoin receiving did not reach connected after 3 attempts (status "${finalStatus || 'hidden'}").`);
 }
 
 async function waitForPaymentMethod(web: StagingBrowser, logPrefix: string): Promise<string> {
@@ -238,7 +239,7 @@ export async function signInSellerAndPublish(
 
     await runStep(`${logPrefix}: payment method wait`, () => waitForPaymentMethod(web, logPrefix), (note) => note);
 
-    return await runStep(`${logPrefix}: publish listing`, async () => {
+    const listing = await runStep(`${logPrefix}: publish listing`, async () => {
       await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/sell');
       await publishListing(web.page, title);
       await web.page.waitForURL((url) => url.pathname.includes('/marketplace/listing/'), { timeout: 120_000 });
@@ -249,9 +250,11 @@ export async function signInSellerAndPublish(
       const publishedUrl = new URL(listingUrl);
       const parts = publishedUrl.pathname.split('/').filter(Boolean);
       const sellerPubky = parts.at(-2) ?? '';
-      await assertPublicListing(web, listingUrl, title);
       return { listingUrl, listingPath: publishedUrl.pathname, sellerPubky };
-    }, (listing) => listing.listingPath);
+    }, (published) => published.listingPath);
+
+    await runStep(`${logPrefix}: verify public`, () => assertPublicListing(web, listing.listingUrl, title));
+    return listing;
   } finally {
     stopKeepAlive?.();
   }
@@ -289,40 +292,24 @@ export async function deleteListing(page: Page, baseUrl: string, listingPath: st
   await openShopPath(page, baseUrl, listingPath);
   const frame = shopFrame(page);
   const remove = frame.getByRole('button', { name: /^delete$/i });
-  if (!(await remove.isVisible().catch(() => false))) return;
+  const visible = await remove.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true).catch(() => false);
+  if (!visible) return;
   await remove.click();
   const confirm = frame.getByRole('button', { name: /delete/i }).last();
+  await confirm.waitFor({ state: 'visible', timeout: 10_000 });
+  const deleted = Promise.race([
+    page
+      .waitForResponse(
+        (response) =>
+          response.request().method() === 'DELETE' &&
+          response.url().includes('/listings/'),
+        { timeout: 15_000 },
+      )
+      .then(() => undefined),
+    page
+      .waitForURL((url) => !url.pathname.includes(listingPath), { timeout: 15_000 })
+      .then(() => undefined),
+  ]).catch(() => undefined);
   await confirm.click();
-}
-
-export async function deleteStaleListings(
-  page: Page,
-  baseUrl: string,
-  pubky: string,
-  currentTitle: string,
-): Promise<void> {
-  const listUrl = `https://homeserver.staging.pubky.app/storage/${pubky}/pub/pubky.app/marketplace/v1/listings/?limit=200`;
-  const response = await page.request.get(listUrl);
-  if (!response.ok()) return;
-  const body: unknown = await response.json().catch(() => null);
-  const paths = new Set<string>();
-  const visit = (value: unknown): void => {
-    if (!value || typeof value !== 'object') return;
-    if (Array.isArray(value)) {
-      value.forEach(visit);
-      return;
-    }
-    const record = value as Record<string, unknown>;
-    const title = typeof record.title === 'string' ? record.title : '';
-    const created = typeof record.createdAt === 'string' ? Date.parse(record.createdAt) : Number.NaN;
-    const id = typeof record.listingId === 'string' ? record.listingId : typeof record.id === 'string' ? record.id : '';
-    if (title.startsWith('e2e-') && title !== currentTitle && Number.isFinite(created) && Date.now() - created > DAY_MS && id) {
-      paths.add(`/shop/marketplace/listing/${pubky}/${id}`);
-    }
-    Object.values(record).forEach(visit);
-  };
-  visit(body);
-  for (const listingPath of paths) {
-    await deleteListing(page, baseUrl, listingPath);
-  }
+  await deleted;
 }

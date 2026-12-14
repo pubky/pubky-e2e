@@ -63,12 +63,10 @@ async function clientRegion(page: Page): Promise<string> {
 export async function enableShopReceiving(page: Page): Promise<'already' | 'needs-approval'> {
   const frame = shopFrame(page);
   const held = frame.getByText(/selling isn't available/i);
-  const connected = frame.getByText('Wallet connected', { exact: false });
-  const connectedBadge = frame.getByText(/^connected$/i);
   const selling = frame.getByRole('button', { name: /enable selling/i });
   const connect = frame.locator('[data-testid="get-paid-connect-bitkit"]');
   const bitcoin = frame.locator('[data-testid="payment-method-status-bitcoin"]');
-  const ready = held.or(connected).or(connectedBadge).or(selling).or(connect).or(bitcoin);
+  const ready = held.or(selling).or(connect).or(bitcoin);
   try {
     await ready.first().waitFor({ state: 'visible', timeout: 60_000 });
   } catch {
@@ -96,15 +94,23 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
   if (await selling.isVisible().catch(() => false)) {
     await selling.click();
     const authorize = frame.getByRole('button', { name: /authorize with bitkit/i });
-    if (await authorize.isVisible().catch(() => false)) await authorize.click();
     const deadline = Date.now() + 45_000;
     let openedConnect = false;
+    let clickedAuthorize = false;
     while (Date.now() < deadline) {
       if ((await bitcoinReceivingStatus(page)).includes('connected')) {
         console.log('Shop Bitcoin method connected after Enable selling.');
         return 'already';
       }
       if (await frameHasApprovalLink(page)) return 'needs-approval';
+      if (
+        !clickedAuthorize &&
+        (await authorize.isVisible().catch(() => false)) &&
+        (await authorize.isEnabled().catch(() => false))
+      ) {
+        await authorize.click();
+        clickedAuthorize = true;
+      }
       const connectByName = frame.getByRole('button', { name: /^(connect|reconnect) bitkit$|^try again$/i });
       if (
         !openedConnect &&

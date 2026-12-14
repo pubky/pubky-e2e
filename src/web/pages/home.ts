@@ -28,15 +28,9 @@ export async function createHomePost(page: Page, content: string): Promise<void>
   );
 
   const card = page.locator('[data-cy="timeline-posts"] [data-cy="post-card"]').filter({ hasText: content });
-  const appeared = await card
-    .first()
-    .waitFor({ state: 'visible', timeout: 45_000 })
-    .then(() => true)
-    .catch(() => false);
-  if (appeared) return;
-
   const newer = page.locator('[data-cy="new-posts-button"]');
-  if (await newer.isVisible().catch(() => false)) {
+  await card.first().or(newer).first().waitFor({ state: 'visible', timeout: 45_000 });
+  if (!(await card.first().isVisible().catch(() => false)) && (await newer.isVisible().catch(() => false))) {
     await newer.click();
   }
   await card.first().waitFor({ state: 'visible', timeout: 30_000 });

@@ -57,7 +57,7 @@ export async function pressAuthorizeUntilDismissed(): Promise<void> {
   for (let attempt = 1; attempt <= 4; attempt += 1) {
     const button = await elementById('PubkyAuthAuthorize');
     await button.waitForDisplayed({ timeout: 20_000 });
-    noteSyncMarker('authorize-visible');
+    noteSyncMarker(pendingJourney === 'buyer' ? 'buyer-authorize-visible' : 'authorize-visible');
     const enabled = await button.getAttribute('enabled');
     if (enabled === 'false') {
       console.log('Bitkit Authorize is visible but not enabled yet.');
@@ -111,16 +111,25 @@ async function sheetStillUp(): Promise<boolean> {
   return textDisplayed('Authorizing');
 }
 
+async function waitForSheetDismissed(timeoutMs = 2_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!(await sheetStillUp())) return true;
+    await driver.pause(200);
+  }
+  return !(await sheetStillUp());
+}
+
 /** Leaves an approval sheet that is stuck, so a fresh grant can be scanned. */
 export async function dismissPubkySheet(): Promise<void> {
   if (await elementById('NavigationBack').isDisplayed().catch(() => false)) {
     await tap('NavigationBack');
-    await driver.pause(800);
+    if (await waitForSheetDismissed()) return;
   }
   if (!(await sheetStillUp())) return;
   // In-flight approval ignores the sheet's back control. The system back key closes it.
   await driver.back();
-  await driver.pause(800);
+  await waitForSheetDismissed();
 }
 
 async function finishNewProfile(profileName: string): Promise<void> {
@@ -155,7 +164,7 @@ function webStillWaiting(pathname: string): boolean {
 }
 
 /** Home, profile, migration, or the shop means the web has left the auth screen. */
-function webShowsSignedIn(pathname: string): boolean {
+export function webShowsSignedIn(pathname: string): boolean {
   if (!pathname || webStillWaiting(pathname)) return false;
   return (
     pathname.includes('/home') ||
@@ -165,7 +174,7 @@ function webShowsSignedIn(pathname: string): boolean {
   );
 }
 
-async function nudgeMigration(page: Page): Promise<void> {
+export async function nudgeMigration(page: Page): Promise<void> {
   if (!pagePath(page).includes('/migration')) return;
   const confirm = page.locator('#social-migration-confirm-navigation-continue-btn');
   const summary = page.locator('#social-migration-summary-navigation-continue-btn');
