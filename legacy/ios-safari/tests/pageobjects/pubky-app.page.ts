@@ -109,23 +109,6 @@ export class PubkyAppPage {
     await this.waitUntilScanScreen();
   }
 
-  async continueWithBrowserKeys(): Promise<void> {
-    await browser.waitUntil(
-      async () => {
-        const current = await browser.getUrl();
-        return current.includes('/onboarding/install') || current.includes('/onboarding/pubky');
-      },
-      { timeout: 60000, interval: 1000 },
-    );
-
-    await clickFirstExisting([
-      '#create-keys-in-browser-btn',
-      '[data-testid="create-keys-in-browser-btn"]',
-      '//button[contains(., "Create keys in browser")]',
-      '//a[contains(., "Create keys in browser")]',
-    ]);
-  }
-
   async tapAuthoriseWithRing(): Promise<void> {
     const authorizeSelectors = [
       '[data-testid="button"]',
