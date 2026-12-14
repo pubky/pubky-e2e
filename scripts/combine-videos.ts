@@ -162,6 +162,17 @@ function combineSpec(directory: string): void {
   if (!androidOk || !browserOk) {
     throw new Error(`${path.basename(directory)}: the shared timeline could not be rendered, so the recordings were not published.`);
   }
+  const androidDuration = probeDurationMs(androidOut);
+  const browserDuration = probeDurationMs(browserOut);
+  if (
+    androidDuration === undefined
+    || browserDuration === undefined
+    || Math.abs(androidDuration - browserDuration) > 500
+  ) {
+    throw new Error(
+      `${path.basename(directory)}: the two halves are ${((Math.abs((androidDuration ?? 0) - (browserDuration ?? 0))) / 1000).toFixed(1)}s different in length, so the recordings were not published.`,
+    );
+  }
   const output = path.join(directory, `${path.basename(directory)}.mp4`);
   if (!hstack(browserOut, androidOut, output, font)) {
     throw new Error(`${path.basename(directory)}: the combined video was not written.`);

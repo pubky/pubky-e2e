@@ -7,6 +7,8 @@ import path from 'node:path';
  * A cut removes that same interval from both halves. Screenrecord's file is often
  * shorter than the time from the start call to the stop call; the missing time is
  * at the start, so the Android track is anchored to the moment it stops.
+ * A hole later in the file (screenrecord dropping frames while Bitkit restarts)
+ * is held as the last frame, so the frames after the hole stay on the wall clock.
  */
 
 export type WallCut = { startMs: number; endMs: number; label: string };
@@ -257,8 +259,11 @@ export function renderTimeline(options: {
     const slot = splitIndex.get(piece.input) ?? 0;
     splitIndex.set(piece.input, slot + 1);
     const drawn = clockFilter(options.font, piece.wallStartMs / 1000, piece.caption);
+    const duration = (piece.end - piece.start).toFixed(3);
+    // trim ends at the last frame it is given. A timestamp hole before that end used to
+    // shorten the piece and slide every later frame forward. Pad back out to the wall-clock length.
     chains.push(
-      `[i${piece.input}x${slot}]trim=start=${piece.start.toFixed(3)}:end=${piece.end.toFixed(3)},setpts=PTS-STARTPTS,fps=30,scale=${options.width}:${options.height}:force_original_aspect_ratio=decrease,pad=${options.width}:${options.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p${drawn}${label}`,
+      `[i${piece.input}x${slot}]trim=start=${piece.start.toFixed(3)}:end=${piece.end.toFixed(3)},setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=${duration},trim=duration=${duration},scale=${options.width}:${options.height}:force_original_aspect_ratio=decrease,pad=${options.width}:${options.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p${drawn}${label}`,
     );
   });
   chains.push(`${concat.join('')}concat=n=${concat.length}:v=1:a=0[v]`);
