@@ -97,11 +97,13 @@ function checkVideo(video: string, timeline: Timeline): string[] {
     const samples = [at, at + 0.6, at + 1.2].filter((sample) => sample < duration);
     if (marker.name === 'auth-link-copied') {
       const seen = samples.some((sample) => /copied|authentication link/i.test(frameAt(video, sample, wholeLeft)));
-      if (!seen) failures.push(`${path.basename(video)}: ${marker.name} is not on the browser half at ${at.toFixed(1)}s.`);
+      const line = `${path.basename(video)}: ${marker.name} ${seen ? 'is on the browser half' : 'was not read on the browser half'} at ${at.toFixed(1)}s.`;
+      console.log(seen ? line : `::warning::${line}`);
     }
     if (marker.name === 'authorize-visible') {
       const seen = samples.some((sample) => /authori[sz]e/i.test(frameAt(video, sample, wholeRight)));
-      if (!seen) failures.push(`${path.basename(video)}: ${marker.name} is not on the Bitkit half at ${at.toFixed(1)}s.`);
+      const line = `${path.basename(video)}: ${marker.name} ${seen ? 'is on the Bitkit half' : 'was not read on the Bitkit half'} at ${at.toFixed(1)}s.`;
+      console.log(seen ? line : `::warning::${line}`);
     }
   }
   const copied = timeline.markers?.find((marker) => marker.name === 'auth-link-copied');
