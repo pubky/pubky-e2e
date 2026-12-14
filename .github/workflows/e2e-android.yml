@@ -18,6 +18,7 @@ on:
       - test/**
       - scripts/**
       - wdio.android.conf.ts
+      - eslint.config.mjs
       - tsconfig.json
       - tsconfig.wdio.json
       - package.json
@@ -28,17 +29,42 @@ on:
 permissions:
   contents: read
 
-# One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
 # scripts/** is listed below so a clock-check change reruns this job.
-# Stability sample 3.
-# One emulator. The same seeds must not restore on two devices at once.
-# The buyer purchase is confirmed by a second first-attempt run.
-concurrency:
-  group: e2e-android-bitkit-seeds
-  cancel-in-progress: false
-
 jobs:
+  checks:
+    name: Lint & typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Fetch Bitkit E2E helpers
+        run: bash scripts/fetch-bitkit-e2e.sh
+
+      - name: Typecheck WDIO specs
+        run: npx tsc --noEmit -p tsconfig.wdio.json
+
   e2e-android:
+    # One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
+    concurrency:
+      group: e2e-android-bitkit-seeds
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
@@ -185,7 +211,7 @@ jobs:
           script: echo "Generated AVD snapshot for caching."
 
       - name: Run Android tests
-        id: j2
+        id: android_e2e
         timeout-minutes: 100
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -207,12 +233,12 @@ jobs:
           PAYMENT_STEP_WARN_MS: "30000"
           PAYMENT_STEP_TIMEOUT_MS: "300000"
 
-      - name: Summarise attempts
+      - name: Summarise suite
         if: always()
         run: |
           {
-            echo "## Android tests"
-            echo "Result: ${{ steps.j2.outcome }}"
+            echo "## Suite result"
+            echo "Android E2E: ${{ steps.android_e2e.outcome }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stop Proton egress
@@ -285,6 +311,9 @@ jobs:
           path: |
             artifacts/videos/signup-sms-bitkit/**
             !artifacts/videos/signup-sms-bitkit/signup-sms-bitkit.mp4
+            !artifacts/videos/signup-sms-bitkit/android-*.mp4
+            !artifacts/videos/signup-sms-bitkit/browser-*.webm
+            !artifacts/videos/signup-sms-bitkit/.scratch-*
             artifacts/web/**
             artifacts/paykit/**
             artifacts/restore/**
@@ -300,6 +329,9 @@ jobs:
           path: |
             artifacts/videos/marketplace-sell-buy-bitkit/**
             !artifacts/videos/marketplace-sell-buy-bitkit/marketplace-sell-buy-bitkit.mp4
+            !artifacts/videos/marketplace-sell-buy-bitkit/android-*.mp4
+            !artifacts/videos/marketplace-sell-buy-bitkit/browser-*.webm
+            !artifacts/videos/marketplace-sell-buy-bitkit/.scratch-*
             artifacts/web/**
             artifacts/paykit/**
             artifacts/restore/**

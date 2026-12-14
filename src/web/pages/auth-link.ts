@@ -11,6 +11,12 @@ async function readFrameCopy(frame: Frame): Promise<string> {
 const COPY_BUTTON =
   'button[aria-label="Copy authentication link"], button[aria-label="Copy authorization link"]';
 
+export async function firstPubkyAuthHref(root: Page | Frame): Promise<string | null> {
+  const anchor = root.locator('a[href^="pubkyauth:"]').first();
+  if ((await anchor.count().catch(() => 0)) === 0) return null;
+  return anchor.getAttribute('href', { timeout: 500 }).catch(() => null);
+}
+
 async function copiedFrom(page: Page, frame: Frame, button: ReturnType<Frame['locator']>): Promise<string> {
   await frame.evaluate('window.__copied = ""').catch(() => undefined);
   await button.click({ force: true });
@@ -18,7 +24,7 @@ async function copiedFrom(page: Page, frame: Frame, button: ReturnType<Frame['lo
   if (AUTHK_LINK.test(copied)) return copied;
   const pageCopy = (await readCopiedText(page)).trim();
   if (AUTHK_LINK.test(pageCopy)) return pageCopy;
-  const href = await frame.locator('a[href^="pubkyauth:"]').first().getAttribute('href').catch(() => null);
+  const href = await firstPubkyAuthHref(frame);
   if (href && AUTHK_LINK.test(href)) return href;
   throw new Error('Copied control did not yield a pubkyauth URL.');
 }
@@ -33,7 +39,7 @@ export async function copyShopAuthLinkFromFrames(page: Page): Promise<string> {
     let hrefMatch: string | undefined;
     let buttonMatch: { frame: Frame; button: ReturnType<Frame['locator']> } | undefined;
     for (const frame of page.frames()) {
-      const href = await frame.locator('a[href^="pubkyauth:"]').first().getAttribute('href').catch(() => null);
+      const href = await firstPubkyAuthHref(frame);
       if (href && AUTHK_LINK.test(href)) hrefMatch = href;
       const button = frame.locator(COPY_BUTTON).first();
       if ((await button.count().catch(() => 0)) > 0) buttonMatch = { frame, button };
@@ -61,7 +67,7 @@ export async function copyPubkyAuthLink(page: Page, root: Page | Frame = page): 
   await target.click();
   const link = root === page ? (await readCopiedText(page)).trim() : await readFrameCopy(root as Frame);
   if (!AUTHK_LINK.test(link)) {
-    const href = await root.locator('a[href^="pubkyauth:"]').first().getAttribute('href').catch(() => null);
+    const href = await firstPubkyAuthHref(root);
     if (href && AUTHK_LINK.test(href)) return href;
     throw new Error('Copied control did not yield a pubkyauth URL.');
   }

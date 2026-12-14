@@ -1,6 +1,6 @@
 /**
  * Blocktank regtest helper. The auth value is never logged.
- * Mining runs before a seller restore, and again after a buyer purchase payment.
+ * Mining runs before a seller restore, and again after a marketplace payment.
  */
 
 const BLOCKTANK_URL = process.env.BLOCKTANK_URL ?? 'https://api.stag0.blocktank.to/blocktank/api/v2';

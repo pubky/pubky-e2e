@@ -1,5 +1,5 @@
 import type { FrameLocator, Page } from 'playwright-core';
-import { copyShopAuthLinkFromFrames } from './auth-link';
+import { copyShopAuthLinkFromFrames, firstPubkyAuthHref } from './auth-link';
 
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -25,7 +25,7 @@ export async function copyShopAuthLink(page: Page): Promise<string> {
 
 async function frameHasApprovalLink(page: Page): Promise<boolean> {
   for (const frame of page.frames()) {
-    const href = await frame.locator('a[href^="pubkyauth:"]').first().getAttribute('href').catch(() => null);
+    const href = await firstPubkyAuthHref(frame);
     if (href?.startsWith('pubkyauth:')) return true;
     const button = frame.locator(
       'button[aria-label="Copy authentication link"], button[aria-label="Copy authorization link"]',
@@ -36,7 +36,9 @@ async function frameHasApprovalLink(page: Page): Promise<boolean> {
 }
 
 async function shopVisibleText(page: Page): Promise<string> {
-  const parts = await Promise.all(page.frames().map((frame) => frame.locator('body').innerText().catch(() => '')));
+  const parts = await Promise.all(
+    page.frames().map((frame) => frame.locator('body').innerText({ timeout: 1_000 }).catch(() => '')),
+  );
   return parts.join(' ').replace(/\s+/g, ' ').trim();
 }
 
@@ -169,7 +171,7 @@ async function chooseDigitalDelivery(frame: FrameLocator): Promise<void> {
     throw new Error('Listing cannot leave shipping: digital and pickup delivery are unavailable.');
   }
   const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline && !(await ship.isEnabled().catch(() => false))) {
+  while (Date.now() < deadline && !(await ship.isEnabled({ timeout: 500 }).catch(() => false))) {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   if (await ship.isChecked()) {

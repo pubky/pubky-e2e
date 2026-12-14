@@ -65,12 +65,10 @@ export async function launchStagingBrowser(options: {
   });
   if (options.recordVideoTo) noteBrowserRecordingStart(Date.now());
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
-  await context.tracing.start({ screenshots: true, snapshots: true });
   await context.addInitScript(clipboardInitScript);
   const page = await context.newPage();
   page.setDefaultTimeout(30_000);
 
-  let traceSaved = false;
   let closed = false;
   return {
     browser,
@@ -80,11 +78,6 @@ export async function launchStagingBrowser(options: {
       fs.mkdirSync(directory, { recursive: true });
       await page.screenshot({ path: path.join(directory, 'page.png'), fullPage: true }).catch((error: unknown) => {
         console.warn(`Web screenshot skipped: ${error instanceof Error ? error.message : 'unknown error'}`);
-      });
-      if (traceSaved) return;
-      traceSaved = true;
-      await context.tracing.stop({ path: path.join(directory, 'trace.zip') }).catch((error: unknown) => {
-        console.warn(`Web trace skipped: ${error instanceof Error ? error.message : 'unknown error'}`);
       });
     },
     close: async () => {

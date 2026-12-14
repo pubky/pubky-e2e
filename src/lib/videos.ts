@@ -78,10 +78,11 @@ function writeTiming(directory: string, timing: RecordingTiming): void {
   fs.writeFileSync(timingPath(directory), `${JSON.stringify(timing, null, 2)}\n`);
 }
 
-/** Prepares artifacts/videos/<spec>/ for this test. */
+/** Prepares artifacts/videos/<spec>/ for this test, clearing any prior attempt's raw files. */
 export function beginRecording(specFile: string): void {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const directory = path.resolve('artifacts', 'videos', specSlug(specFile));
+  fs.rmSync(directory, { recursive: true, force: true });
   fs.mkdirSync(directory, { recursive: true });
   attempt = {
     directory,

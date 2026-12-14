@@ -2,15 +2,15 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-/** Secrets J2 needs. Values are never included in errors. */
-export const J2_SECRET_NAMES = [
+/** Secrets signup-sms-bitkit needs. Values are never included in errors. */
+export const SIGNUP_SECRET_NAMES = [
   'STAGING_BASIC_AUTH_USER',
   'STAGING_BASIC_AUTH_PASS',
   'STAGING_SMS_NUMBER',
   'STAGING_SMS_CODE',
 ] as const;
 
-/** Present for later phases. J2 does not read them. */
+/** seller-listing-bitkit reads the seller seed. Buyer seed and Blocktank auth are redacted if set. */
 export const LATER_PHASE_SECRET_NAMES = [
   'BITKIT_SELLER_SEED',
   'BITKIT_BUYER_SEED',
@@ -18,7 +18,7 @@ export const LATER_PHASE_SECRET_NAMES = [
 ] as const;
 
 const REDACTABLE_NAMES = [
-  ...J2_SECRET_NAMES,
+  ...SIGNUP_SECRET_NAMES,
   ...LATER_PHASE_SECRET_NAMES,
   'BITKIT_BUILD_TOKEN',
   'PROTONVPN_WG_CONFIG',
@@ -32,7 +32,7 @@ export function missingEnv(names: readonly string[]): string[] {
   return names.filter((name) => read(name).length === 0);
 }
 
-export type J2Env = {
+export type SignupEnv = {
   pubkyAppBaseUrl: string;
   basicAuthUser: string;
   basicAuthPass: string;
@@ -40,8 +40,8 @@ export type J2Env = {
   smsCode: string;
 };
 
-export function requireJ2Env(): J2Env {
-  const missing = missingEnv(J2_SECRET_NAMES);
+export function requireSignupEnv(): SignupEnv {
+  const missing = missingEnv(SIGNUP_SECRET_NAMES);
   if (!read('PUBKY_APP_BASE_URL')) missing.unshift('PUBKY_APP_BASE_URL');
   if (missing.length > 0) {
     throw new Error(
@@ -63,13 +63,13 @@ export function requireJ2Env(): J2Env {
   };
 }
 
-export type J3Env = J2Env & {
+export type SellerEnv = SignupEnv & {
   sellerSeed: string;
 };
 
-/** J3 needs the J2 staging secrets plus the seller mnemonic. The mnemonic is never included in errors. */
-export function requireJ3Env(): J3Env {
-  const base = requireJ2Env();
+/** seller-listing-bitkit needs the staging secrets plus the seller mnemonic. The mnemonic is never included in errors. */
+export function requireSellerEnv(): SellerEnv {
+  const base = requireSignupEnv();
   const sellerSeed = read('BITKIT_SELLER_SEED');
   if (!sellerSeed) {
     throw new Error('Missing required environment variables: BITKIT_SELLER_SEED. No values are printed.');
@@ -81,13 +81,13 @@ export function requireJ3Env(): J3Env {
   return { ...base, sellerSeed };
 }
 
-export type J4Env = J3Env & {
+export type J4Env = SellerEnv & {
   buyerSeed: string;
 };
 
-/** J4 needs the seller journey plus the buyer mnemonic. The mnemonic is never included in errors. */
+/** The purchase needs the seller env plus the buyer mnemonic. The mnemonic is never included in errors. */
 export function requireJ4Env(): J4Env {
-  const base = requireJ3Env();
+  const base = requireSellerEnv();
   const buyerSeed = read('BITKIT_BUYER_SEED');
   if (!buyerSeed) {
     throw new Error('Missing required environment variables: BITKIT_BUYER_SEED. No values are printed.');
@@ -102,7 +102,7 @@ export function requireJ4Env(): J4Env {
   return { ...base, buyerSeed };
 }
 
-/** Optional phase 2/3 values. Empty when the secret is unset. */
+/** Optional values. Empty when the secret is unset. */
 export function laterPhaseSecrets(): {
   bitkitSellerSeed: string;
   bitkitBuyerSeed: string;
