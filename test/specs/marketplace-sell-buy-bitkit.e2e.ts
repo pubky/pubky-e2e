@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { ConsoleMessage, Page, Request, Response } from 'playwright-core';
 import { authorisePubkyLink } from '../../src/device/bitkit-auth';
@@ -42,7 +41,6 @@ type Cleanup = {
   seller?: StagingBrowser;
   buyer?: StagingBrowser;
   listingPath?: string;
-  buyerStoragePath?: string;
   failed: boolean;
 };
 
@@ -114,14 +112,13 @@ async function openSeller(): Promise<StagingBrowser> {
   });
 }
 
-async function openBuyer(storagePath?: string): Promise<StagingBrowser> {
+async function openBuyer(): Promise<StagingBrowser> {
   const env = requireMarketplaceEnv();
   return launchStagingBrowser({
     baseUrl: env.pubkyAppBaseUrl,
     username: env.basicAuthUser,
     password: env.basicAuthPass,
-    storageState: storagePath,
-    recordVideoTo: storagePath ? recordingFor('Buyer orders') : recordingFor('Buyer'),
+    recordVideoTo: recordingFor('Buyer'),
   });
 }
 
@@ -144,9 +141,6 @@ describe('Marketplace sell and buy in Bitkit', () => {
       writePaykitLatencyReport();
       await cleanup.buyer?.close().catch(() => undefined);
       await cleanup.seller?.close().catch(() => undefined);
-      if (cleanup.buyerStoragePath) {
-        fs.rmSync(cleanup.buyerStoragePath, { force: true });
-      }
       fs.rmSync(path.resolve('artifacts', 'seller-session.json'), { force: true });
     }
   });
@@ -270,12 +264,6 @@ describe('Marketplace sell and buy in Bitkit', () => {
       }
       await runStep('buyer: tx check', () => notePurchaseActivity(), (how) => how);
 
-      const buyerStoragePath = path.join(os.tmpdir(), `pubky-e2e-buyer-session-${process.pid}-${RUN_ID}.json`);
-      await buyer.context.storageState({ path: buyerStoragePath });
-      cleanup.buyerStoragePath = buyerStoragePath;
-      await buyer.close();
-      cleanup.buyer = undefined;
-
       await runStep('buyer: seller sees paid', async () => {
         const startedAt = Date.now();
         const sellerPaid = await withBrowser(async () => {
@@ -292,20 +280,21 @@ describe('Marketplace sell and buy in Bitkit', () => {
         return `path=${getPaykitPath()}`;
       }, (how) => how);
 
-      const buyerAgain = await openBuyer(buyerStoragePath);
-      cleanup.buyer = buyerAgain;
       await runStep('buyer: order paid', async () => {
-        const buyerPaid = await withBrowser(() => orderShowsPaid(buyerAgain.page, env.pubkyAppBaseUrl, title, orderLimit));
+        const buyerPaid = await withBrowser(async () => {
+          await buyer.page.bringToFront().catch(() => undefined);
+          return orderShowsPaid(buyer.page, env.pubkyAppBaseUrl, title, orderLimit);
+        });
         if (!buyerPaid) {
-          const excerpt = await withBrowser(() => ordersExcerpt(buyerAgain.page));
+          const excerpt = await withBrowser(() => ordersExcerpt(buyer.page));
           throw new Error(`Buyer orders did not show ${title} as paid. Page said: ${excerpt}`);
         }
         return listing.listingPath;
       });
       await runStep('buyer: delivery text', () =>
-        withBrowser(() => revealDigitalDeliveryText(buyerAgain.page, title, 'Delivered by pubky-e2e.')),
+        withBrowser(() => revealDigitalDeliveryText(buyer.page, title, 'Delivered by pubky-e2e.')),
       );
-      await buyerAgain.close();
+      await buyer.close();
       cleanup.buyer = undefined;
 
       console.log(`marketplace: price was ${LISTING_SATS} sats. Buyer minimum funded balance was ${BUYER_MINIMUM_SATS} sats.`);
