@@ -159,7 +159,7 @@ function reportPayments(): void {
   write('## Payment steps');
   write('');
   write(
-    `Buyer purchase payment steps are timed from the checkout Pay click. A receiving step is timed from the start of the sell-page wait. A step over ${thresholdSeconds}s is slow and still passes. The test does not background Bitkit or pull to refresh. If a pending request stays behind PaymentRequestsBell without auto-presenting SendConfirmation after ~25s, the test logs an explicit WARN and pays it deterministically from the list. It taps Continue or Pay only when on screen and retries the slider only when the thumb snapped back. The scoped web order card is the pass. The activity row is polled for up to 60s after mining 2 blocks.`,
+    `Buyer purchase payment steps are timed from the checkout Pay click. A receiving step is timed from the start of the sell-page wait. A step over ${thresholdSeconds}s is slow and still passes. The test performs one deliberate interaction per step with zero retries, does not background Bitkit or pull to refresh, and waits patiently for Paykit delivery and SendConfirmation while failing fast on explicit Bitkit error screens. If the auto-sheet is missed and PaymentRequestsBell is visible, the test logs a WARN and opens the pending list once to tap the matching Pay button once. The scoped web order card is the pass. The activity row is polled for up to 60s after mining 2 blocks.`,
   );
   write('');
   const receiving = steps.filter((step) => /receiving/i.test(step.name));

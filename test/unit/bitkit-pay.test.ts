@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
-import { findPaymentRequestPayId, newestActivityRow } from '../../src/lib/bitkit-xml';
+import { detectBitkitPaymentError, findPaymentRequestPayId, newestActivityRow } from '../../src/lib/bitkit-xml';
+import {
+  formatPaykitLatencyMarkdown,
+  recordPaykitStage,
+  resetPaykitLatencyForTest,
+  setPaykitPath,
+  startPaykitLatency,
+  writePaykitLatencyReport,
+} from '../../src/lib/paykit-latency';
 
 describe('bitkit-xml', () => {
   it('reads Confirms in past 2400 chars when ActivityShort-1 is over 6500 chars away', () => {
@@ -66,5 +77,45 @@ describe('bitkit-xml', () => {
 
     assert.equal(findPaymentRequestPayId(xml, 1500), 'PaymentRequestPay-shop-uuid');
     assert.equal(findPaymentRequestPayId(xml, 500), 'PaymentRequestPay-old-uuid');
+  });
+
+  it('detects Bitkit payment error screens and ignores normal screens', () => {
+    const okXml = '<hierarchy><android.view.View resource-id="PaymentRequestsBell" /></hierarchy>';
+    assert.equal(detectBitkitPaymentError(okXml), undefined);
+
+    const errIdXml =
+      '<hierarchy><android.view.View resource-id="SendError"><android.widget.TextView text="Broadcast rejected" /></android.view.View></hierarchy>';
+    assert.equal(detectBitkitPaymentError(errIdXml), 'SendError: Broadcast rejected');
+
+    const errTextXml = '<hierarchy><android.widget.TextView text="Insufficient funds for fee" /></hierarchy>';
+    assert.equal(detectBitkitPaymentError(errTextXml), 'Insufficient funds for fee');
+  });
+});
+
+describe('paykit-latency', () => {
+  it('records stages, path, and writes paykit-latency.json with markdown summary', () => {
+    resetPaykitLatencyForTest();
+    const origin = 1_700_000_000_000;
+    startPaykitLatency(origin);
+    setPaykitPath('bell');
+    recordPaykitStage('payment request received', origin, origin + 42_000, 'PaymentRequestsBell visible');
+    recordPaykitStage('SendConfirmation shown', origin + 42_000, origin + 95_000, 'path=bell');
+
+    const tmpFile = path.join(os.tmpdir(), `paykit-latency-test-${process.pid}.json`);
+    try {
+      const report = writePaykitLatencyReport(tmpFile);
+      assert.ok(report);
+      assert.equal(report.path, 'bell');
+      assert.equal(report.stages.length, 3);
+      assert.equal(report.stages[1].durationMs, 42_000);
+      assert.equal(report.stages[2].sinceOrderPlacedMs, 95_000);
+      assert.ok(fs.existsSync(tmpFile));
+      const md = formatPaykitLatencyMarkdown(report);
+      assert.ok(md.includes('## Paykit payment latency'));
+      assert.ok(md.includes('| payment request received | 42.0s | 42.0s | bell |'));
+    } finally {
+      fs.rmSync(tmpFile, { force: true });
+      resetPaykitLatencyForTest();
+    }
   });
 });

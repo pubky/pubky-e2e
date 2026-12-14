@@ -78,3 +78,21 @@ export function findPaymentRequestPayId(xml: string, expectedSats?: number): str
   const rawPay = /resource-id="(PaymentRequestPay-[^"]+)"/.exec(xml);
   return rawPay?.[1];
 }
+
+const PAYMENT_ERROR_IDS = ['SendError', 'SendErrorScreen', 'TransactionFailed', 'PaymentFailed'];
+const PAYMENT_ERROR_TEXT =
+  /\b(payment failed|transaction failed|failed to send|unable to send|insufficient funds|failed to broadcast|payment expired|request expired)\b/i;
+
+/** Detects an explicit Bitkit payment/send error screen or alert so the test fails fast instead of waiting out a timeout. */
+export function detectBitkitPaymentError(xml: string): string | undefined {
+  for (const id of PAYMENT_ERROR_IDS) {
+    const idx = xml.indexOf(`resource-id="${id}"`);
+    if (idx >= 0) {
+      const texts = extractTextNodes(extractElementSubtree(xml, idx)).slice(0, 4).join(' ');
+      return texts ? `${id}: ${texts}` : id;
+    }
+  }
+  const texts = extractTextNodes(xml);
+  const matched = texts.find((text) => PAYMENT_ERROR_TEXT.test(text));
+  return matched;
+}

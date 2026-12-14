@@ -13,6 +13,7 @@ import { restoreWalletFromSeed } from '../../src/device/bitkit-wallet';
 import { deleteListing, signInPubkyWithBitkit, signInSellerAndPublish } from '../../src/flows/seller-listing';
 import { requireMarketplaceEnv, requireSellerEnv } from '../../src/lib/env';
 import { fetchShopCountry, sellingBlockReason } from '../../src/lib/exit-country';
+import { getPaykitPath, markPaykitFailure, recordPaykitStage, writePaykitLatencyReport } from '../../src/lib/paykit-latency';
 import { safeTraceLine, safeTraceUrl, writePaykitTrace } from '../../src/lib/paykit-trace';
 import { ORDER_PAID_TIMEOUT_MS, paymentStepTimeoutMs } from '../../src/lib/payment-timing';
 import { RUN_ID } from '../../src/lib/run';
@@ -152,6 +153,7 @@ describe('Marketplace sell and buy in Bitkit', () => {
     } catch (error) {
       console.warn(`seller: delete listing skipped: ${error instanceof Error ? error.message : 'unknown error'}`);
     } finally {
+      writePaykitLatencyReport();
       await cleanup.buyer?.close().catch(() => undefined);
       await cleanup.seller?.close().catch(() => undefined);
       if (cleanup.storagePath) {
@@ -296,13 +298,18 @@ describe('Marketplace sell and buy in Bitkit', () => {
 
       const sellerAgain = await openSeller(storagePath);
       cleanup.seller = sellerAgain;
-      await runStep('seller: orders paid', async () => {
+      await runStep('buyer: seller sees paid', async () => {
+        const startedAt = Date.now();
         const sellerPaid = await orderShowsPaid(sellerAgain.page, env.pubkyAppBaseUrl, title, orderLimit);
         if (!sellerPaid) {
           const excerpt = await ordersExcerpt(sellerAgain.page);
-          throw new Error(`Seller orders did not show ${title} as paid. Page said: ${excerpt}`);
+          const reason = `Seller orders did not show ${title} as paid. Page said: ${excerpt}`;
+          markPaykitFailure('seller sees paid', reason);
+          throw new Error(reason);
         }
-      });
+        recordPaykitStage('seller sees paid', startedAt, Date.now(), `path=${getPaykitPath()}`);
+        return `path=${getPaykitPath()}`;
+      }, (how) => how);
       await sellerAgain.close();
       cleanup.seller = undefined;
 

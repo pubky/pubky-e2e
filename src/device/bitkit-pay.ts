@@ -1,11 +1,19 @@
 import fs from 'node:fs';
 import { dragOnElement, elementById, getReceiveAddress, getTotalBalance, swipeFullScreen, tap } from '@bitkit/helpers/actions';
 import {
+  detectBitkitPaymentError,
   findPaymentRequestPayId,
   newestActivityRow,
   type ActivityRowSummary,
 } from '../lib/bitkit-xml';
 import { depositRegtestCoins, mineRegtestBlocks } from '../lib/blocktank';
+import {
+  getPaykitPath,
+  markPaykitFailure,
+  recordPaykitStage,
+  setPaykitPath,
+  startPaykitLatency,
+} from '../lib/paykit-latency';
 import {
   PAYMENT_REQUEST_TIMEOUT_MS,
   PAYMENT_SLIDER_TIMEOUT_MS,
@@ -22,12 +30,13 @@ import { dismissFromSource, revealWalletHome } from './bitkit-wallet';
 const POLL_INTERVAL_MS = 2_000;
 
 /**
- * Bitkit shows PaymentRequestsBell as soon as a Paykit request is pending, while its
- * initial presentIncomingPaymentRequestOrStop() runs PKARR/Noise resolution and LDK fee
- * calculation (~10-15s on CI). Tapping PaymentRequestPay while isPresentingPaymentRequest
- * is still true collides with it in AppViewModel, so give it 25s before falling back.
+ * When PaymentRequestsBell appears, Bitkit is usually running its own
+ * presentNextIncomingPaykitPaymentRequest() to auto-show the bottom sheet.
+ * Wait up to 45s for the auto-sheet to appear before concluding it was missed
+ * and taking the single legitimate user path through the bell icon.
  */
-const LIST_AFTER_BELL_MS = 25_000;
+const AUTO_SHEET_GRACE_MS = 45_000;
+const PENDING_LIST_TIMEOUT_MS = 30_000;
 
 async function displayed(resourceId: string): Promise<boolean> {
   return elementById(resourceId)
@@ -127,14 +136,33 @@ function checkoutOrigin(): number {
   return checkoutPayClickedAtMs() ?? Date.now();
 }
 
-function finishPaymentStep(name: string, originMs: number, stepStartedAtMs: number): void {
-  recordPaymentStep(name, originMs, stepStartedAtMs, savePaymentWindowLogcat(name));
+function finishPaymentStep(
+  name: string,
+  originMs: number,
+  stepStartedAtMs: number,
+  extraNote?: string,
+): void {
+  recordPaymentStep(name, originMs, stepStartedAtMs, savePaymentWindowLogcat(name), extraNote);
   clearBitkitLogcat();
+}
+
+function failPaymentStage(stage: string, xml: string, reason: string): never {
+  notePaymentScreenFromXml(`${stage} failed`, xml);
+  savePaymentWindowLogcat(`buyer: ${stage} failed`);
+  markPaykitFailure(stage, reason);
+  throw new Error(reason);
+}
+
+function failIfBitkitError(stage: string, xml: string): void {
+  const err = detectBitkitPaymentError(xml);
+  if (!err) return;
+  failPaymentStage(stage, xml, `Bitkit showed a payment error during "${stage}": ${err}`);
 }
 
 function visiblePaymentControls(xml: string): string {
   const ids = [
     'GRAB',
+    'SendConfirmation',
     'PaymentRequestsBell',
     'PaymentRequestsSheet',
     'PaymentRequestConfirm',
@@ -157,6 +185,7 @@ function xmlHasId(xml: string, id: string): boolean {
 function paymentRequestVisibleInXml(xml: string): boolean {
   return (
     xmlHasId(xml, 'GRAB') ||
+    xmlHasId(xml, 'SendConfirmation') ||
     xmlHasId(xml, 'PaymentRequestConfirm') ||
     xmlHasId(xml, 'PaymentRequestDetailsPay') ||
     /PaymentRequestsSheet|PaymentRequestPay-|PaymentRequestDetailsScreen/.test(xml)
@@ -164,48 +193,51 @@ function paymentRequestVisibleInXml(xml: string): boolean {
 }
 
 /**
- * Waits for the shop's payment request and completes it.
- * Nothing here backgrounds Bitkit or pulls to refresh.
- * A Pay button that is already on screen is tapped, because that is the payment itself.
+ * Waits patiently for the shop's Paykit payment request and completes it with one
+ * deliberate interaction per step and zero retries.
+ *
+ * Path:
+ * 1. Wait for auto-presented sheet OR PaymentRequestsBell (records "payment request received").
+ * 2. If auto-sheet is shown (or appears within AUTO_SHEET_GRACE_MS), proceed directly (path=auto-sheet).
+ * 3. Else tap PaymentRequestsBell ONCE -> pending list -> tap matching PaymentRequestPay ONCE (path=bell).
+ * 4. Wait patiently for SendConfirmation / enabled GRAB (no reopen/re-tap; fail naming stage on timeout).
+ * 5. Wait for GRAB to settle, perform ONE slide, then wait patiently for SendSuccess.
+ * Genuine Bitkit error screens fail fast immediately.
  */
 export async function completeBitkitPayment(expectedSats?: number): Promise<void> {
   const origin = checkoutOrigin();
+  startPaykitLatency(origin);
   clearBitkitLogcat();
-  console.log(`buyer: ${new Date().toISOString()} waiting for the payment request. No refresh gesture is used.`);
-  const requestStarted = Date.now();
-  const requestDeadline = requestStarted + paymentStepTimeoutMs(PAYMENT_REQUEST_TIMEOUT_MS);
-  let tappedDetailsPay = false;
-  let tappedListPay = false;
-  let openedList = false;
-  let bellSeenAt: number | undefined;
-  let nextNote = requestStarted + 30_000;
-  let requestFound = false;
+  console.log(`buyer: ${new Date().toISOString()} waiting for the payment request (sheet or PaymentRequestsBell). No refresh gesture or retry is used.`);
 
-  while (Date.now() < requestDeadline) {
+  // Stage 1: Wait for Paykit notification (auto-sheet OR PaymentRequestsBell)
+  const receiveTimeoutMs = paymentStepTimeoutMs(PAYMENT_REQUEST_TIMEOUT_MS);
+  const receiveStarted = Date.now();
+  const receiveDeadline = receiveStarted + receiveTimeoutMs;
+  let nextNote = receiveStarted + 30_000;
+  let receivedVia: 'auto-sheet' | 'bell' | undefined;
+
+  while (Date.now() < receiveDeadline) {
     const xml = await screenXml();
+    failIfBitkitError('payment request received', xml);
     if (paymentRequestVisibleInXml(xml)) {
-      finishPaymentStep('buyer: payment request visible', origin, requestStarted);
-      requestFound = true;
+      receivedVia = 'auto-sheet';
+      setPaykitPath('auto-sheet');
+      const now = Date.now();
+      recordPaykitStage('payment request received', origin, now, 'path=auto-sheet');
+      finishPaymentStep('buyer: payment request received', origin, receiveStarted, 'path=auto-sheet');
+      break;
+    }
+    if (xmlHasId(xml, 'PaymentRequestsBell') && (await displayed('PaymentRequestsBell'))) {
+      receivedVia = 'bell';
+      const now = Date.now();
+      recordPaykitStage('payment request received', origin, now, 'PaymentRequestsBell visible');
+      finishPaymentStep('buyer: payment request received', origin, receiveStarted, 'PaymentRequestsBell visible');
       break;
     }
     if (Date.now() >= nextNote) {
       nextNote = Date.now() + 30_000;
-      notePaymentScreenFromXml('still waiting for a payment request', xml);
-    }
-    if (!openedList && xmlHasId(xml, 'PaymentRequestsBell') && (await displayed('PaymentRequestsBell'))) {
-      bellSeenAt ??= Date.now();
-      const bellWaited = Date.now() - bellSeenAt;
-      if (bellWaited >= LIST_AFTER_BELL_MS) {
-        logStepWarn(
-          'buyer: payment request bell fallback',
-          bellWaited,
-          'Bitkit payment request stayed behind PaymentRequestsBell without auto-presenting SendConfirmation',
-        );
-        await tap('PaymentRequestsBell');
-        openedList = true;
-        await driver.pause(600);
-        continue;
-      }
+      notePaymentScreenFromXml('still waiting for payment request (sheet or bell)', xml);
     }
     if (xmlHasId(xml, 'PubkyAuthAuthorize') && (await displayed('PubkyAuthAuthorize'))) {
       await pressAuthorizeUntilDismissed();
@@ -215,71 +247,109 @@ export async function completeBitkitPayment(expectedSats?: number): Promise<void
     if (sheet) console.log(`buyer: a sheet was covering the payment: ${sheet}`);
     await driver.pause(POLL_INTERVAL_MS);
   }
-  if (!requestFound) {
-    const xml = await screenXml();
-    notePaymentScreenFromXml('payment request was not visible', xml);
-    savePaymentWindowLogcat('buyer: payment request missing');
-    throw new Error('Bitkit did not show a payment request within the step limit after checkout.');
+  if (!receivedVia) {
+    const waitedSec = Math.ceil((Date.now() - receiveStarted) / 1000);
+    failPaymentStage(
+      'payment request received',
+      await screenXml(),
+      `Stage "payment request received" timed out after ${waitedSec}s: neither auto-sheet nor PaymentRequestsBell appeared.`,
+    );
   }
 
+  // Stage 2: Navigate to payment request (auto-sheet if shown, else single bell -> Pay tap)
+  const tapStarted = Date.now();
+  if (receivedVia === 'bell') {
+    const graceDeadline = tapStarted + AUTO_SHEET_GRACE_MS;
+    let autoSheetAppeared = false;
+    while (Date.now() < graceDeadline) {
+      const xml = await screenXml();
+      failIfBitkitError('payment request tap', xml);
+      if (paymentRequestVisibleInXml(xml)) {
+        autoSheetAppeared = true;
+        setPaykitPath('auto-sheet');
+        const now = Date.now();
+        recordPaykitStage('payment request tap', tapStarted, now, 'path=auto-sheet (sheet appeared after bell)');
+        finishPaymentStep('buyer: payment request tap', origin, tapStarted, 'path=auto-sheet');
+        break;
+      }
+      await driver.pause(POLL_INTERVAL_MS);
+    }
+    if (!autoSheetAppeared) {
+      setPaykitPath('bell');
+      const graceWaitedMs = Date.now() - tapStarted;
+      logStepWarn(
+        'buyer: payment request bell fallback',
+        graceWaitedMs,
+        'Bitkit did not auto-present the payment sheet after PaymentRequestsBell appeared; opening pending payments list once',
+      );
+      await tap('PaymentRequestsBell');
+      const listDeadline = Date.now() + PENDING_LIST_TIMEOUT_MS;
+      let tappedPayId: string | undefined;
+      while (Date.now() < listDeadline) {
+        const xml = await screenXml();
+        failIfBitkitError('payment request tap', xml);
+        const payId = findPaymentRequestPayId(xml, expectedSats);
+        if (payId && (await displayed(payId))) {
+          await tap(payId);
+          tappedPayId = payId;
+          console.log(`buyer: tapped ${payId} once in the pending payments list (path=bell).`);
+          break;
+        }
+        await driver.pause(1_000);
+      }
+      if (!tappedPayId) {
+        const waitedSec = Math.ceil((Date.now() - tapStarted) / 1000);
+        failPaymentStage(
+          'payment request tap',
+          await screenXml(),
+          `Stage "payment request tap" (path=bell) timed out after ${waitedSec}s: PaymentRequestPay button did not appear after tapping PaymentRequestsBell.`,
+        );
+      }
+      const now = Date.now();
+      recordPaykitStage('payment request tap', tapStarted, now, `path=bell; tapped ${tappedPayId}`);
+      finishPaymentStep('buyer: payment request tap', origin, tapStarted, `path=bell; tapped ${tappedPayId}`);
+    }
+  } else {
+    const now = Date.now();
+    recordPaykitStage('payment request tap', tapStarted, now, 'path=auto-sheet');
+    finishPaymentStep('buyer: payment request tap', origin, tapStarted, 'path=auto-sheet');
+  }
+
+  // Stage 3: Wait patiently for SendConfirmation / enabled GRAB (zero re-taps or bell reopens)
+  const deliveryPath = getPaykitPath();
+  const sliderTimeoutMs = paymentStepTimeoutMs(PAYMENT_SLIDER_TIMEOUT_MS);
   const sliderStarted = Date.now();
-  const sliderDeadline = sliderStarted + paymentStepTimeoutMs(PAYMENT_SLIDER_TIMEOUT_MS);
+  const sliderDeadline = sliderStarted + sliderTimeoutMs;
   let nextSliderNote = sliderStarted + 30_000;
+  let tappedDetailsPay = false;
+  let tappedContinue = false;
   let sliderReady = false;
-  let tappedListPayAt: number | undefined;
-  let reopenedListFromBell = false;
 
   while (Date.now() < sliderDeadline) {
     const xml = await screenXml();
+    failIfBitkitError('SendConfirmation shown', xml);
     if (xmlHasId(xml, 'GRAB') && (await grabReady())) {
-      finishPaymentStep('buyer: slider enabled', origin, sliderStarted);
+      const now = Date.now();
+      recordPaykitStage('SendConfirmation shown', sliderStarted, now, `path=${deliveryPath}`);
+      finishPaymentStep('buyer: SendConfirmation shown', origin, sliderStarted, `path=${deliveryPath}`);
       sliderReady = true;
       break;
     }
     if (Date.now() >= nextSliderNote) {
       nextSliderNote = Date.now() + 30_000;
-      notePaymentScreenFromXml('slider is not enabled yet', xml);
+      notePaymentScreenFromXml(`waiting for SendConfirmation/GRAB (path=${deliveryPath})`, xml);
     }
-    if (xmlHasId(xml, 'ContinueAmount') && (await displayed('ContinueAmount'))) {
+    if (!tappedContinue && xmlHasId(xml, 'ContinueAmount') && (await displayed('ContinueAmount'))) {
       await tap('ContinueAmount');
+      tappedContinue = true;
       await driver.pause(500);
       continue;
     }
     if (!tappedDetailsPay && xmlHasId(xml, 'PaymentRequestDetailsPay') && (await displayed('PaymentRequestDetailsPay'))) {
       await tap('PaymentRequestDetailsPay');
       tappedDetailsPay = true;
-      console.log('buyer: tapped Pay on the request details. That control was already on screen.');
+      console.log(`buyer: tapped PaymentRequestDetailsPay once (path=${deliveryPath}).`);
       await driver.pause(800);
-      continue;
-    }
-    const payId = !tappedListPay ? findPaymentRequestPayId(xml, expectedSats) : undefined;
-    if (payId && (await displayed(payId))) {
-      await tap(payId);
-      tappedListPay = true;
-      tappedListPayAt = Date.now();
-      console.log(`buyer: tapped ${payId} in the payment requests list.`);
-      await driver.pause(800);
-      continue;
-    }
-    if (
-      tappedListPayAt &&
-      !reopenedListFromBell &&
-      Date.now() - tappedListPayAt >= 35_000 &&
-      xmlHasId(xml, 'PaymentRequestsBell') &&
-      !xmlHasId(xml, 'GRAB') &&
-      !xmlHasId(xml, 'SendConfirmation') &&
-      (await displayed('PaymentRequestsBell'))
-    ) {
-      const waitSinceTapMs = Date.now() - tappedListPayAt;
-      reopenedListFromBell = true;
-      tappedListPay = false;
-      logStepWarn(
-        'buyer: payment request bell reopen',
-        waitSinceTapMs,
-        'Bitkit beginPaymentRequest/isPresentingPaymentRequest race dismissed PaymentRequestsSheet without opening SendConfirmation; reopening PaymentRequestsBell once',
-      );
-      await tap('PaymentRequestsBell');
-      await driver.pause(600);
       continue;
     }
     const sheet = await dismissFromSource(xml);
@@ -288,49 +358,53 @@ export async function completeBitkitPayment(expectedSats?: number): Promise<void
   }
   if (!sliderReady) {
     const xml = await screenXml();
-    notePaymentScreenFromXml('slider stayed disabled', xml);
-    savePaymentWindowLogcat('buyer: slider missing');
-    throw new Error('Bitkit showed a payment request, but the slider did not become active within the step limit.');
+    const waitedSec = Math.ceil((Date.now() - sliderStarted) / 1000);
+    failPaymentStage(
+      'SendConfirmation shown',
+      xml,
+      `Stage "SendConfirmation shown" (path=${deliveryPath}) timed out after ${waitedSec}s: GRAB slider did not become active. On screen: ${visiblePaymentControls(xml)}.`,
+    );
   }
 
+  // Stage 4: Wait for slider animation to settle, then perform ONE deliberate slide
   noteSyncMarker('payment-slider-visible');
   const settledX = await waitForGrabToSettle();
-  console.log(`buyer: slider settled at x=${settledX ?? 'unknown'}.`);
+  console.log(`buyer: slider settled at x=${settledX ?? 'unknown'} (path=${deliveryPath}).`);
 
   const slideStarted = Date.now();
   await dragOnElement('GRAB', 'right', 0.95);
-  finishPaymentStep('buyer: slide done', origin, slideStarted);
+  const slideDoneAt = Date.now();
+  recordPaykitStage('slider complete', slideStarted, slideDoneAt, `path=${deliveryPath}`);
+  finishPaymentStep('buyer: slider complete', origin, slideStarted, `path=${deliveryPath}`);
 
+  // Stage 5: Wait patiently for SendSuccess (zero re-swipes; fast-fail on payment error)
+  const successTimeoutMs = paymentStepTimeoutMs(PAYMENT_SUCCESS_TIMEOUT_MS);
   const successStarted = Date.now();
-  const successDeadline = successStarted + paymentStepTimeoutMs(PAYMENT_SUCCESS_TIMEOUT_MS);
-  let swipes = 1;
-  let lastSwipeAt = Date.now();
-  let loggedCompletedThumb = false;
+  const successDeadline = successStarted + successTimeoutMs;
+  let nextSuccessNote = successStarted + 30_000;
   while (Date.now() < successDeadline) {
-    if (await displayed('SendSuccess')) {
+    const xml = await screenXml();
+    failIfBitkitError('payment sent', xml);
+    if (xmlHasId(xml, 'SendSuccess') || (await displayed('SendSuccess'))) {
       if (await displayed('Close')) await tap('Close');
-      finishPaymentStep('buyer: Bitkit success', origin, successStarted);
+      const now = Date.now();
+      recordPaykitStage('payment sent', successStarted, now, `path=${deliveryPath}`);
+      finishPaymentStep('buyer: payment sent', origin, successStarted, `path=${deliveryPath}`);
       return;
     }
-    if (swipes < 3 && Date.now() - lastSwipeAt >= 3_000 && (await grabReady())) {
-      const location = await grabLocation();
-      if (location && location.x > 400) {
-        if (!loggedCompletedThumb) {
-          loggedCompletedThumb = true;
-          console.log(`buyer: slider thumb is already at x=${location.x} (broadcast in flight). Not re-swiping.`);
-        }
-      } else if (location && location.x < 200) {
-        await dragOnElement('GRAB', 'right', 0.95);
-        swipes += 1;
-        lastSwipeAt = Date.now();
-        console.log(`buyer: slider thumb stayed at x=${location.x}. Swiped again (${swipes} of 3).`);
-      }
+    if (Date.now() >= nextSuccessNote) {
+      nextSuccessNote = Date.now() + 30_000;
+      notePaymentScreenFromXml(`waiting for SendSuccess (path=${deliveryPath})`, xml);
     }
-    await driver.pause(1_000);
+    await driver.pause(1_500);
   }
-  notePaymentScreenFromXml('SendSuccess was not visible', await screenXml());
-  savePaymentWindowLogcat('buyer: success missing');
-  throw new Error('Bitkit did not show SendSuccess within the step limit after the slide.');
+  const finalXml = await screenXml();
+  const waitedSec = Math.ceil((Date.now() - successStarted) / 1000);
+  failPaymentStage(
+    'payment sent',
+    finalXml,
+    `Stage "payment sent" (path=${deliveryPath}) timed out after ${waitedSec}s: SendSuccess did not appear after sliding GRAB. On screen: ${visiblePaymentControls(finalXml)}.`,
+  );
 }
 
 function warnPurchase(line: string): void {
