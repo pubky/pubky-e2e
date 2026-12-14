@@ -1,3 +1,4 @@
+import logger from '@wdio/logger';
 import type { Page } from 'playwright-core';
 import {
   confirmInputOnKeyboard,
@@ -52,23 +53,7 @@ async function authorizeStillShowing(): Promise<boolean> {
  * Profile never appears. Wait until the button has settled, tap its upper half,
  * and repeat while the sheet is still there.
  */
-async function hideNavigationBar(): Promise<void> {
-  try {
-    await driver.execute('mobile: shell', {
-      command: 'settings',
-      args: ['put', 'global', 'policy_control', 'immersive.navigation=*'],
-    });
-    await driver.execute('mobile: shell', {
-      command: 'settings',
-      args: ['put', 'secure', 'navigation_mode', '2'],
-    });
-  } catch {
-    // The emulator script also sets gestural immersive navigation before the suite.
-  }
-}
-
 export async function pressAuthorizeUntilDismissed(): Promise<void> {
-  await hideNavigationBar();
   for (let attempt = 1; attempt <= 4; attempt += 1) {
     const button = await elementById('PubkyAuthAuthorize');
     await button.waitForDisplayed({ timeout: 20_000 });
@@ -233,12 +218,20 @@ async function waitForApprovalResult(profileName: string): Promise<'new-signup' 
   let lastLog = started;
   let kind: 'new-signup' | 'existing' | undefined;
   while (Date.now() < deadline) {
-    if (!kind && (await profile.isDisplayed().catch(() => false))) {
-      await finishNewProfile(profileName);
-      kind = 'new-signup';
-    } else if (await ok.isDisplayed().catch(() => false)) {
-      await tap('PubkyAuthOK');
-      kind = kind ?? 'existing';
+    let profileVisible = false;
+    let okVisible = false;
+    if (!kind) {
+      profileVisible = await profile.isDisplayed().catch(() => false);
+      if (profileVisible) {
+        await finishNewProfile(profileName);
+        kind = 'new-signup';
+      } else {
+        okVisible = await ok.isDisplayed().catch(() => false);
+        if (okVisible) {
+          await tap('PubkyAuthOK');
+          kind = 'existing';
+        }
+      }
     }
     if (authWatch?.page) await noteWebReachedSignedIn(authWatch.page);
     const webDone = Boolean(authWatch?.webWasWaiting && authWatch.recorded);
@@ -248,8 +241,6 @@ async function waitForApprovalResult(profileName: string): Promise<'new-signup' 
       return kind ?? 'existing';
     }
     if (webDone && !kind) {
-      const profileVisible = await profile.isDisplayed().catch(() => false);
-      const okVisible = await ok.isDisplayed().catch(() => false);
       const authorizing = await textDisplayed('Authorizing');
       const authorize = await authorizeStillShowing();
       if (!profileVisible && !okVisible && !authorizing && !authorize) {
@@ -264,7 +255,7 @@ async function waitForApprovalResult(profileName: string): Promise<'new-signup' 
         }
       }
     }
-    if (await authorizeStillShowing()) {
+    if (!kind && (await authorizeStillShowing())) {
       await pressAuthorizeUntilDismissed();
       continue;
     }
@@ -273,11 +264,16 @@ async function waitForApprovalResult(profileName: string): Promise<'new-signup' 
       console.log(`${authWatch?.journey ?? 'pubky'}: auth is still waiting after ${seconds}s.`);
       lastLog = Date.now();
     }
-    await driver.pause(500);
+    if (kind && authWatch?.page) {
+      await authWatch.page.waitForTimeout(250);
+    } else {
+      await driver.pause(500);
+    }
   }
   if (authWatch?.page) await noteWebReachedSignedIn(authWatch.page);
   if (!authWatch?.recorded) commitAuthDuration(Date.now() - started);
-  if (kind || authWatch?.recorded) return kind ?? 'existing';
+  if (kind && (!authWatch?.webWasWaiting || authWatch.recorded)) return kind;
+  if (!authWatch?.webWasWaiting && authWatch?.recorded) return kind ?? 'existing';
   throw new Error(
     'Bitkit stayed on Authorizing after the approval was sent. The relay did not confirm the sign-in within 180s.',
   );
@@ -296,9 +292,16 @@ export async function authorisePubkyLink(
   authWatch = undefined;
   pendingJourney = context?.journey ?? 'pubky';
   pendingPage = context?.page;
-  await enterAddressViaScanPrompt(link);
-  await swipeUntil('PubkySignupHomeserver', 12_000);
+  logger.setLevel('webdriver', 'silent');
+  try {
+    await enterAddressViaScanPrompt(link, { acceptCameraPermission: false });
+  } finally {
+    logger.setLevel('webdriver', 'info');
+  }
   await elementById('PubkyAuthAuthorize').waitForDisplayed({ timeout: 30_000 });
+  if (link.startsWith('pubkyauth://signup')) {
+    await swipeUntil('PubkySignupHomeserver', 12_000);
+  }
   await pressAuthorizeUntilDismissed();
   return waitForApprovalResult(profileName);
 }
