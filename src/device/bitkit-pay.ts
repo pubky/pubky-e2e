@@ -226,6 +226,8 @@ export async function completeBitkitPayment(expectedSats?: number): Promise<void
   const sliderDeadline = sliderStarted + paymentStepTimeoutMs(PAYMENT_SLIDER_TIMEOUT_MS);
   let nextSliderNote = sliderStarted + 30_000;
   let sliderReady = false;
+  let tappedListPayAt: number | undefined;
+  let reopenedListFromBell = false;
 
   while (Date.now() < sliderDeadline) {
     const xml = await screenXml();
@@ -254,8 +256,25 @@ export async function completeBitkitPayment(expectedSats?: number): Promise<void
     if (payId && (await displayed(payId))) {
       await tap(payId);
       tappedListPay = true;
+      tappedListPayAt = Date.now();
       console.log(`buyer: tapped ${payId} in the payment requests list.`);
       await driver.pause(800);
+      continue;
+    }
+    if (
+      tappedListPayAt &&
+      !reopenedListFromBell &&
+      Date.now() - tappedListPayAt >= 35_000 &&
+      xmlHasId(xml, 'PaymentRequestsBell') &&
+      !xmlHasId(xml, 'GRAB') &&
+      !xmlHasId(xml, 'SendConfirmation') &&
+      (await displayed('PaymentRequestsBell'))
+    ) {
+      reopenedListFromBell = true;
+      tappedListPay = false;
+      console.log('buyer: PaymentRequestsBell still visible 35s after tapping Pay; reopening payment requests list once.');
+      await tap('PaymentRequestsBell');
+      await driver.pause(600);
       continue;
     }
     const sheet = await dismissFromSource(xml);
