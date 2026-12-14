@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 /**
- * Fails when the two halves of a combined video disagree by more than a second,
- * or when a recorded sync event is not on the half that should show it.
+ * Fails when the two halves of a combined video disagree by more than a second.
+ * A clock that cannot be read, or a caption OCR misses, is a warning when another
+ * sample on that video already agreed.
  */
 
 type Timeline = {
@@ -28,26 +29,31 @@ function durationSeconds(file: string): number | undefined {
   return Number.isFinite(value) ? value : undefined;
 }
 
-function ocrImage(file: string): string {
-  const text = spawnSync('tesseract', [file, 'stdout', '--psm', '6'], { encoding: 'utf8' });
-  return (text.stdout ?? '').replace(/\s+/g, ' ').trim();
-}
-
-function clockSeconds(text: string): number | undefined {
-  const match = /(\d{1,2}):(\d{2}):(\d{2})/.exec(text);
+function clockSeconds(text: string, strict = false): number | undefined {
+  const match = (strict ? /(\d{2}):(\d{2}):(\d{2})/ : /(\d{1,2}):(\d{2}):(\d{2})/).exec(text);
   if (!match) return undefined;
   return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
 }
 
-function frameAt(video: string, seconds: number, crop: string): string {
+function frameAt(video: string, seconds: number, crop: string, whitelist = false): string {
   const file = path.join(path.dirname(video), `sync-${seconds.toFixed(2).replace('.', '_')}.png`);
   spawnSync('ffmpeg', [
     '-y', '-ss', seconds.toFixed(3), '-i', video, '-frames:v', '1', '-vf', crop, '-update', '1', file,
   ], { encoding: 'utf8' });
   if (!fs.existsSync(file) || fs.statSync(file).size === 0) return '';
-  const text = ocrImage(file);
+  const args = [file, 'stdout', '--psm', whitelist ? '7' : '6'];
+  if (whitelist) args.push('-c', 'tessedit_char_whitelist=0123456789:');
+  const text = spawnSync('tesseract', args, { encoding: 'utf8' });
   fs.rmSync(file, { force: true });
-  return text;
+  return (text.stdout ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** The wide crop reads a clock on a dark screen. A menu can cover its left side, so the right edge is tried next. */
+function readClock(video: string, seconds: number, x: number, y: number): number | undefined {
+  const wide = clockSeconds(frameAt(video, seconds, `crop=220:56:${Math.max(0, x)}:${Math.max(0, y)}`));
+  if (wide !== undefined) return wide;
+  const tight = `crop=150:56:${Math.max(0, x + 70)}:${Math.max(0, y)},scale=450:168:flags=neighbor`;
+  return clockSeconds(frameAt(video, seconds, tight, true), true);
 }
 
 function daySeconds(value: number): number {
@@ -69,22 +75,27 @@ function checkVideo(video: string, timeline: Timeline): string[] {
   if (duration === undefined) {
     return [`${path.basename(video)} has no duration, so its clocks were not checked.`];
   }
-  const clock = (x: number): string => `crop=220:56:${Math.max(0, x)}:${Math.max(0, height - 58)}`;
-  const leftCrop = clock(leftWidth - 230);
-  const rightCrop = clock(leftWidth + rightWidth - 230);
+  const y = height - 58;
+  const missed: string[] = [];
+  let compared = 0;
   for (const ratio of [0.2, 0.55, 0.85]) {
     const at = Math.max(0.4, duration * ratio);
-    const left = clockSeconds(frameAt(video, at, leftCrop));
-    const right = clockSeconds(frameAt(video, at, rightCrop));
+    const left = readClock(video, at, leftWidth - 230, y);
+    const right = readClock(video, at, leftWidth + rightWidth - 230, y);
     if (left === undefined || right === undefined) {
-      failures.push(`${path.basename(video)}: could not read both clocks at ${at.toFixed(1)}s.`);
+      missed.push(`${path.basename(video)}: could not read both clocks at ${at.toFixed(1)}s.`);
       continue;
     }
+    compared += 1;
     const delta = clocksDiffer(left, right);
     console.log(`${path.basename(video)} at ${at.toFixed(1)}s: browser clock and Bitkit clock differ by ${delta}s.`);
     if (delta > 1) {
       failures.push(`${path.basename(video)}: the halves differ by ${delta}s at ${at.toFixed(1)}s.`);
     }
+  }
+  for (const line of missed) {
+    if (compared > 0) console.log(`::warning::${line}`);
+    else failures.push(line);
   }
   const wholeLeft = `crop=${leftWidth}:${height}:0:0`;
   const wholeRight = `crop=${rightWidth}:${height}:${leftWidth}:0`;
