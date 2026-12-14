@@ -1,4 +1,5 @@
-import type { Page } from 'playwright-core';
+import type { FrameLocator, Locator, Page } from 'playwright-core';
+import { tryReadShopAuthLinkFromFrames } from './auth-link';
 import { copyShopAuthLink, openShopPath, shopFrame } from './shop';
 
 async function frameText(page: Page): Promise<string> {
@@ -9,31 +10,6 @@ async function frameText(page: Page): Promise<string> {
 function shopShows(page: Page, fragment: string): boolean {
   if (page.url().includes(fragment)) return true;
   return page.frames().some((frame) => frame.url().includes(fragment));
-}
-
-const AUTH_LINK = /^pubkyauth:\/\//;
-
-/** An enabled copy control, or the link already in the frame. A disabled QR is not clicked. */
-async function readShopAuthLink(page: Page): Promise<string | undefined> {
-  for (const frame of page.frames()) {
-    const html = await frame.content().catch(() => '');
-    const embedded = html.match(/pubkyauth:\/\/[^"'\\\s<>]+/);
-    if (embedded && AUTH_LINK.test(embedded[0])) return embedded[0];
-    const copy = frame.locator(
-      'button[aria-label="Copy authorization link"], button[aria-label="Copy authentication link"], button:has-text("Copy link")',
-    );
-    const count = await copy.count().catch(() => 0);
-    for (let index = 0; index < count; index += 1) {
-      const button = copy.nth(index);
-      if (!(await button.isVisible().catch(() => false))) continue;
-      if (!(await button.isEnabled().catch(() => false))) continue;
-      await frame.evaluate('window.__copied = ""').catch(() => undefined);
-      await button.click();
-      const copied: unknown = await frame.evaluate('window.__copied || ""').catch(() => '');
-      if (typeof copied === 'string' && AUTH_LINK.test(copied.trim())) return copied.trim();
-    }
-  }
-  return undefined;
 }
 
 /** The section-nav badge is absent when the cart is empty. */
@@ -78,7 +54,7 @@ async function outcomeAfterBuy(page: Page, beforeCount: number): Promise<string 
         await page.waitForTimeout(400);
       }
     }
-    const link = await readShopAuthLink(page);
+    const link = await tryReadShopAuthLinkFromFrames(page);
     if (link) return link;
     await page.waitForTimeout(250);
   }
@@ -181,11 +157,16 @@ export async function keepOnlyThisListing(page: Page, title: string): Promise<st
   if (await decrease.isVisible().catch(() => false)) {
     const quantityText = decrease.locator('xpath=following-sibling::*[1]');
     let quantity = Number.parseInt((await quantityText.innerText().catch(() => '')).trim(), 10);
-    while (quantity > 1) {
+    const maxClicks = 20;
+    for (let attempt = 0; attempt < maxClicks && quantity > 1; attempt += 1) {
+      const previous = quantity;
       console.log(`buyer: this listing was in the cart with quantity ${quantity}. Reducing it to 1.`);
       await decrease.click();
       await page.waitForTimeout(300);
       quantity = Number.parseInt((await quantityText.innerText().catch(() => '')).trim(), 10);
+      if (!Number.isFinite(quantity) || quantity >= previous) {
+        throw new Error(`Cart quantity for ${title} did not decrease from ${previous} after clicking Decrease.`);
+      }
     }
     if (quantity !== 1) {
       throw new Error(`Cart quantity for this listing is ${Number.isFinite(quantity) ? quantity : 'unreadable'}. Expected 1.`);
@@ -261,41 +242,60 @@ export function checkoutPayClickedAtMs(): number | undefined {
   return checkoutPayClickedAt;
 }
 
-/** Opens the buyer's digital delivery and checks the text the seller saved. */
+/** Finds the single order card container for this run's listing title on /shop/marketplace/orders. */
+async function findOrderCard(frame: FrameLocator, title: string): Promise<Locator | undefined> {
+  const byScrollCard = frame.locator('[class*="scroll-mt-24"]').filter({ hasText: title });
+  if ((await byScrollCard.count().catch(() => 0)) > 0) {
+    return byScrollCard.first();
+  }
+  const byTestId = frame.locator('[data-testid="order-card"]').filter({ hasText: title });
+  if ((await byTestId.count().catch(() => 0)) > 0) {
+    return byTestId.first();
+  }
+  const titleMatch = frame.getByText(title, { exact: false }).first();
+  if ((await titleMatch.count().catch(() => 0)) > 0) {
+    const ancestor = titleMatch.locator('xpath=ancestor::*[contains(@class,"scroll-mt-24") or self::article or self::li][1]');
+    if ((await ancestor.count().catch(() => 0)) > 0) {
+      return ancestor;
+    }
+  }
+  return undefined;
+}
+
+/** Opens the buyer's digital delivery inside the order card for title and verifies the seller's text. */
 export async function revealDigitalDeliveryText(page: Page, title: string, expected: string): Promise<void> {
   const frame = shopFrame(page);
-  const reveal = frame.getByRole('button', { name: /reveal text/i });
-  const awaiting = frame.getByTestId('order-digital-awaiting-release');
   const deadline = Date.now() + 30_000;
+  let card: Locator | undefined;
+  let revealButton: Locator | undefined;
   while (Date.now() < deadline) {
-    if (await reveal.first().isVisible().catch(() => false)) break;
-    if (await awaiting.first().isVisible().catch(() => false)) {
-      const note = (await awaiting.first().innerText()).replace(/\s+/g, ' ').trim();
-      throw new Error(`Digital delivery is waiting for the seller to release it. The order said: ${note}`);
+    card = await findOrderCard(frame, title);
+    if (card) {
+      const awaiting = card.getByTestId('order-digital-awaiting-release');
+      if (await awaiting.first().isVisible().catch(() => false)) {
+        const note = (await awaiting.first().innerText()).replace(/\s+/g, ' ').trim();
+        throw new Error(`Digital delivery for ${title} is waiting for the seller to release it. The order said: ${note}`);
+      }
+      const candidate = card.getByRole('button', { name: /reveal text/i });
+      if (await candidate.first().isVisible().catch(() => false)) {
+        revealButton = candidate.first();
+        break;
+      }
     }
     await page.waitForTimeout(500);
   }
-  if (!(await reveal.first().isVisible().catch(() => false))) {
-    const excerpt = (await frameText(page)).slice(0, 300);
-    console.log(`buyer purchase: Reveal text was not on the paid orders page. Orders said: ${excerpt}`);
-    return;
+  if (!card || !revealButton) {
+    const excerpt = (card ? await card.innerText().catch(() => '') : await frameText(page)).replace(/\s+/g, ' ').trim().slice(0, 300);
+    throw new Error(`Reveal text button did not appear inside order card for ${title}. Order said: ${excerpt}`);
   }
-  const count = await reveal.count();
-  let button = reveal.first();
-  for (let index = 0; index < count; index += 1) {
-    const candidate = reveal.nth(index);
-    const nearby = await candidate.locator('xpath=ancestor::*[contains(@class,"scroll-mt-24")][1]').innerText().catch(() => '');
-    if (nearby.includes(title)) {
-      button = candidate;
-      break;
-    }
-  }
-  await button.click();
-  const text = frame.getByTestId('order-digital-text');
-  await text.first().waitFor({ state: 'visible', timeout: 30_000 });
-  const body = (await text.first().innerText()).replace(/\s+/g, ' ').trim();
+  await revealButton.click();
+  const scopedText = card.getByTestId('order-digital-text');
+  const fallbackText = frame.getByTestId('order-digital-text');
+  const textLocator = (await scopedText.count().catch(() => 0)) > 0 ? scopedText.first() : fallbackText.first();
+  await textLocator.waitFor({ state: 'visible', timeout: 30_000 });
+  const body = (await textLocator.innerText()).replace(/\s+/g, ' ').trim();
   if (!body.includes(expected)) {
-    throw new Error(`Digital delivery did not show the seller's text. It said: ${body.slice(0, 120)}`);
+    throw new Error(`Digital delivery for ${title} did not show the seller's text. It said: ${body.slice(0, 120)}`);
   }
 }
 
@@ -304,7 +304,17 @@ export async function checkoutSellerConfirmed(page: Page): Promise<boolean> {
   return /seller confirmed payment/i.test(await frameText(page));
 }
 
-/** True when this signed-in shop shows the listing title next to a Paid status. */
+/** Polls checkout briefly for seller confirmation before navigating to /orders. */
+export async function waitForCheckoutSellerConfirmed(page: Page, timeoutMs = 15_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await checkoutSellerConfirmed(page)) return true;
+    await page.waitForTimeout(1_000);
+  }
+  return false;
+}
+
+/** True only when the specific order card for title shows a Paid/Confirmed/Completed/Delivered status. */
 export async function orderShowsPaid(
   page: Page,
   baseUrl: string,
@@ -315,9 +325,13 @@ export async function orderShowsPaid(
   const frame = shopFrame(page);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const text = await frame.locator('body').innerText().catch(() => '');
-    const flat = text.replace(/\s+/g, ' ');
-    if (flat.includes(title) && /\b(paid|confirmed|completed|delivered)\b/i.test(flat)) return true;
+    const card = await findOrderCard(frame, title);
+    if (card) {
+      const cardText = (await card.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+      if (cardText.includes(title) && /\b(paid|confirmed|completed|delivered)\b/i.test(cardText)) {
+        return true;
+      }
+    }
     await page.waitForTimeout(2_000);
   }
   return false;

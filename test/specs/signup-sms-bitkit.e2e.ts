@@ -78,7 +78,7 @@ describe('SMS sign-up approved in Bitkit', () => {
       stopKeepAlive?.();
       if (web) {
         try {
-          await web.saveArtefacts(path.resolve('artifacts', 'web'));
+          await web.saveArtefacts(path.resolve('artifacts', 'web', 'signup-sms-bitkit'));
         } finally {
           await web.close();
         }

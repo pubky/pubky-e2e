@@ -81,7 +81,7 @@ function moneyTexts(xml: string): string[] {
  * Records a Received Bitcoin sheet. Bitkit shows it for a mempool receive whose seen flag
  * was not restored. Confirmed receives should stay silent, so the warning says which it looked like.
  */
-function warnReceivedBitcoinSheet(before: string, after: string): void {
+export function warnReceivedBitcoinSheet(before: string, after: string): void {
   const flagged = globalThis as { __pubkyReceivedSheetWarned?: boolean };
   if (flagged.__pubkyReceivedSheetWarned) return;
   flagged.__pubkyReceivedSheetWarned = true;
@@ -99,6 +99,9 @@ function warnReceivedBitcoinSheet(before: string, after: string): void {
   fs.appendFileSync(path.join(directory, 'received-sheet.txt'), `${line}\n`);
 }
 
+(globalThis as { __pubkyWarnReceivedBitcoinSheet?: typeof warnReceivedBitcoinSheet }).__pubkyWarnReceivedBitcoinSheet =
+  warnReceivedBitcoinSheet;
+
 async function dismissReceivedBitcoinSheet(before: string): Promise<void> {
   await elementById('ReceivedTransactionButton').click();
   await driver.pause(600);
@@ -106,7 +109,7 @@ async function dismissReceivedBitcoinSheet(before: string): Promise<void> {
   console.log('Bitkit sheet dismissed: ReceivedTransactionButton');
 }
 
-async function dismissFromSource(xml: string): Promise<string | undefined> {
+export async function dismissFromSource(xml: string): Promise<string | undefined> {
   for (const id of SHEET_CLICKS) {
     if (!sourceHas(xml, id) || !(await shown(id))) continue;
     if (id === 'ReceivedTransactionButton') {
@@ -179,20 +182,14 @@ export function saveBitkitSetupLogcat(): void {
   saveRestoreNote('setup-timeout', []);
 }
 
-const activeWalletPath = path.resolve('artifacts', 'active-wallet.txt');
+let currentWalletRole: string | undefined;
 
 export function noteActiveWallet(role: string): void {
-  fs.mkdirSync(path.dirname(activeWalletPath), { recursive: true });
-  fs.writeFileSync(activeWalletPath, `${role}\n`);
+  currentWalletRole = role;
 }
 
 export function activeWallet(): string | undefined {
-  try {
-    const role = fs.readFileSync(activeWalletPath, 'utf8').trim();
-    return role || undefined;
-  } catch {
-    return undefined;
-  }
+  return currentWalletRole;
 }
 
 /** The vendored restore calls this only while seed words are on screen. */

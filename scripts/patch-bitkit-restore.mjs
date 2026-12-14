@@ -20,35 +20,17 @@ const patched = `  await browser.waitUntil(
     async () => {
       // A funded restore opens "Received Bitcoin" for a mempool receive. Dismiss it and record it.
       if (await isTestIdDisplayed('ReceivedTransactionButton')) {
-        const flagged = globalThis as { __pubkyReceivedSheetWarned?: boolean };
-        if (!flagged.__pubkyReceivedSheetWarned) {
-          flagged.__pubkyReceivedSheetWarned = true;
-          try {
-            const before = await driver.getPageSource();
-            await tap('ReceivedTransactionButton');
-            await driver.pause(600);
-            const after = await driver.getPageSource();
-            const amounts = [...before.matchAll(/text="([^"]+)"[^>]*resource-id="MoneyText"/g)]
-              .map((match) => match[1])
-              .filter((value) => value);
-            const amount = amounts.length > 0 ? amounts.join(' / ') : 'unknown';
-            const confirms = /confirms in/i.test(before) || /confirms in/i.test(after);
-            const activity = /ActivityShort|ActivitySavings/.test(before) || /ActivityShort|ActivitySavings/.test(after);
-            const looked = confirms
-              ? 'showed Confirms in'
-              : activity
-                ? 'did not show Confirms in'
-                : 'was not in the tree';
-            const line = \`Received Bitcoin sheet during restore. Amount \${amount}. Activity row \${looked}.\`;
-            console.info(\`::warning title=Received Bitcoin sheet::\${line}\`);
-            if (process.env.GITHUB_STEP_SUMMARY) {
-              require('node:fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, \`- \${line}\\n\`);
-            }
-          } catch {
-            console.info('::warning title=Received Bitcoin sheet::Received Bitcoin sheet was showing during restore.');
-          }
-        } else {
+        const warnSheet = (
+          globalThis as { __pubkyWarnReceivedBitcoinSheet?: (before: string, after: string) => void }
+        ).__pubkyWarnReceivedBitcoinSheet;
+        try {
+          const before = await driver.getPageSource();
           await tap('ReceivedTransactionButton');
+          await driver.pause(600);
+          const after = await driver.getPageSource();
+          warnSheet?.(before, after);
+        } catch {
+          console.info('::warning title=Received Bitcoin sheet::Received Bitcoin sheet was showing during restore.');
         }
       }
       return (await isTestIdDisplayed('TotalBalance-primary')) || (await isMoveToSparkShown());
@@ -79,7 +61,7 @@ const seedEndPatched = `  await restoreBtn.click();
   await waitForSetupWalletScreenFinish();`;
 
 let source = fs.readFileSync(file, 'utf8');
-if (source.includes('Received Bitcoin sheet during restore. Amount')) {
+if (source.includes('__pubkyWarnReceivedBitcoinSheet')) {
   console.log('Bitkit restore sheet patch already applied.');
 } else if (source.includes(previous)) {
   source = source.replace(previous, patched);

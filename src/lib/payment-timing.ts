@@ -1,18 +1,24 @@
 import { logStepPass, notePaymentMilestone } from './videos';
 
 /**
- * A payment step may take minutes. Five minutes is enough for several Paykit inbox polls
- * and for a regtest block to show up, and short enough that one stuck step cannot fill the job.
- * Slower than 30s is a pain point: the step still passes, and the summary warns.
+ * Payment step bounds. Slower than 30s is a pain point: the step still passes, and the summary warns.
+ * Tight per-step timeouts ensure a wedged run fails fast instead of stacking multi-minute waits.
  */
+export const PAYMENT_REQUEST_TIMEOUT_MS = 180_000;
+export const PAYMENT_SLIDER_TIMEOUT_MS = 90_000;
+export const PAYMENT_SUCCESS_TIMEOUT_MS = 90_000;
+export const ORDER_PAID_TIMEOUT_MS = 60_000;
+
 export function paymentStepWarnMs(): number {
   const value = Number(process.env.PAYMENT_STEP_WARN_MS ?? '30000');
   return Number.isFinite(value) && value > 0 ? value : 30_000;
 }
 
-export function paymentStepTimeoutMs(): number {
-  const value = Number(process.env.PAYMENT_STEP_TIMEOUT_MS ?? '300000');
-  return Number.isFinite(value) && value >= 10_000 ? value : 300_000;
+export function paymentStepTimeoutMs(defaultMs = PAYMENT_REQUEST_TIMEOUT_MS): number {
+  const raw = process.env.PAYMENT_STEP_TIMEOUT_MS;
+  if (!raw) return defaultMs;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 10_000 ? Math.min(value, defaultMs) : defaultMs;
 }
 
 export function recordPaymentStep(

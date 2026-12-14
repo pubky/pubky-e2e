@@ -1,0 +1,80 @@
+export type ActivityRowSummary = {
+  found: boolean;
+  pending: boolean;
+  outgoing: boolean;
+  label: string;
+};
+
+/** Extracts the complete balanced XML element subtree containing the attribute at attrMatchIndex. */
+export function extractElementSubtree(xml: string, attrMatchIndex: number): string {
+  const openStart = xml.lastIndexOf('<', attrMatchIndex);
+  if (openStart < 0) return xml.slice(attrMatchIndex);
+  let depth = 0;
+  const tagPattern = /<\/?[A-Za-z0-9_.:-]+(?:\s[^<>]*?)?\/?>/g;
+  tagPattern.lastIndex = openStart;
+  let match: RegExpExecArray | null;
+  while ((match = tagPattern.exec(xml)) !== null) {
+    const tag = match[0];
+    if (tag.startsWith('</')) {
+      depth -= 1;
+    } else if (!tag.endsWith('/>')) {
+      depth += 1;
+    }
+    if (depth === 0) {
+      return xml.slice(openStart, tagPattern.lastIndex);
+    }
+  }
+  return xml.slice(openStart);
+}
+
+function extractTextNodes(xmlFragment: string): string[] {
+  return [...xmlFragment.matchAll(/\btext="([^"]+)"/g)]
+    .map((match) => match[1].trim())
+    .filter((text) => text.length > 0);
+}
+
+/**
+ * Parses the complete ActivityShort-0 element subtree without truncation.
+ * The home often sits on widgets, so older rows are not in the tree.
+ */
+export function newestActivityRow(xml: string): ActivityRowSummary {
+  const start = xml.indexOf('resource-id="ActivityShort-0"');
+  if (start < 0) return { found: false, pending: false, outgoing: false, label: '' };
+  const subtree = extractElementSubtree(xml, start);
+  const texts = extractTextNodes(subtree);
+  const label = texts.join(' ').replace(/\s+/g, ' ').trim();
+  const pending = /confirms in/i.test(label);
+  const outgoing = /\bsent\b/i.test(label) || /(?:^|\s)-\s*\d/.test(label);
+  return { found: true, pending, outgoing, label };
+}
+
+/**
+ * Picks the PaymentRequestPay-<uuid> resource-id matching expectedSats (and Pubky Shop when multiple rows exist).
+ * Falls back to the first PaymentRequestPay-<uuid> if only one row is present.
+ */
+export function findPaymentRequestPayId(xml: string, expectedSats?: number): string | undefined {
+  const rowPattern = /resource-id="PaymentRequestRow-([^"]+)"/g;
+  const candidates: Array<{ payId: string; text: string; matchesAmount: boolean; matchesShop: boolean }> = [];
+  let match: RegExpExecArray | null;
+  while ((match = rowPattern.exec(xml)) !== null) {
+    const uuid = match[1];
+    const subtree = extractElementSubtree(xml, match.index);
+    const payId = `PaymentRequestPay-${uuid}`;
+    if (!subtree.includes(`resource-id="${payId}"`)) continue;
+    const text = extractTextNodes(subtree).join(' ');
+    const compactNumbers = text.replace(/(?<=\d)[\s,]+(?=\d)/g, '');
+    const amountPattern = expectedSats !== undefined ? new RegExp(`(?:^|\\D)${expectedSats}(?:\\D|$)`) : undefined;
+    const matchesAmount = amountPattern ? amountPattern.test(compactNumbers) : false;
+    const matchesShop = /pubky shop/i.test(text);
+    candidates.push({ payId, text, matchesAmount, matchesShop });
+  }
+  const exact = candidates.find((candidate) => candidate.matchesAmount && candidate.matchesShop);
+  if (exact) return exact.payId;
+  const byAmount = candidates.find((candidate) => candidate.matchesAmount);
+  if (byAmount) return byAmount.payId;
+  const byShop = candidates.find((candidate) => candidate.matchesShop);
+  if (byShop) return byShop.payId;
+  if (candidates.length > 0) return candidates[0].payId;
+  const rawPay = /resource-id="(PaymentRequestPay-[^"]+)"/.exec(xml);
+  return rawPay?.[1];
+}

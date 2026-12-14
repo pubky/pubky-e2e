@@ -198,14 +198,23 @@ function appendStepSummary(name: string, result: string, time: string, note: str
   fs.appendFileSync(summary, `| ${name} | ${result} | ${time} | ${safeNote} |\n`);
 }
 
-export function logStepPass(name: string, stepMs: number, detail = ''): void {
+export function logStepPass(name: string, stepMs: number, detail = '', warnMs = STEP_WARN_MS): void {
   const seconds = Math.max(1, Math.ceil(stepMs / 1000));
-  const slow = stepMs > STEP_WARN_MS;
+  const slow = stepMs > warnMs;
+  const thresholdSeconds = Math.ceil(warnMs / 1000);
   const note = detail.replace(/\s+/g, ' ').trim();
   const suffix = `${slow ? ' WARN slow' : ''}${note ? `: ${note}` : ''}`;
   console.log(`STEP ${name} PASS (${seconds}s)${suffix}`);
-  if (slow) console.log(`::warning::${name} took ${seconds}s (threshold 30s).`);
-  appendStepSummary(name, slow ? 'WARN slow' : 'PASS', `${seconds}s`, note || (slow ? 'over 30s' : ''));
+  if (slow) console.log(`::warning::${name} took ${seconds}s (threshold ${thresholdSeconds}s).`);
+  appendStepSummary(name, slow ? 'WARN slow' : 'PASS', `${seconds}s`, note || (slow ? `over ${thresholdSeconds}s` : ''));
+}
+
+export function logStepWarn(name: string, stepMs: number, detail: string): void {
+  const seconds = Math.max(1, Math.ceil(stepMs / 1000));
+  const note = detail.replace(/\s+/g, ' ').trim();
+  console.log(`STEP ${name} WARN (${seconds}s): ${note}`);
+  console.log(`::warning::${name}: ${note}`);
+  appendStepSummary(name, 'WARN', `${seconds}s`, note);
 }
 
 /** One line in the log and one row in the job summary. A thrown error stays a failure. */
@@ -213,11 +222,12 @@ export async function runStep<T>(
   name: string,
   action: () => Promise<T>,
   noteFrom?: (result: T) => string,
+  options?: { warnMs?: number },
 ): Promise<T> {
   const started = Date.now();
   try {
     const result = await action();
-    logStepPass(name, Date.now() - started, noteFrom?.(result) ?? '');
+    logStepPass(name, Date.now() - started, noteFrom?.(result) ?? '', options?.warnMs);
     return result;
   } catch (error) {
     const seconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));

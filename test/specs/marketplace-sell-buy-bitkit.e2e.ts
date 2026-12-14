@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { ConsoleMessage, Page, Request, Response } from 'playwright-core';
 import { authorisePubkyLink } from '../../src/device/bitkit-auth';
@@ -9,16 +11,15 @@ import {
 import { copyActivePubky, describePubky, logPubkyRecord } from '../../src/device/bitkit-pubky';
 import { restoreWalletFromSeed } from '../../src/device/bitkit-wallet';
 import { deleteListing, signInPubkyWithBitkit, signInSellerAndPublish } from '../../src/flows/seller-listing';
-import { requireJ4Env } from '../../src/lib/env';
+import { requireMarketplaceEnv, requireSellerEnv } from '../../src/lib/env';
 import { fetchShopCountry, sellingBlockReason } from '../../src/lib/exit-country';
 import { safeTraceLine, safeTraceUrl, writePaykitTrace } from '../../src/lib/paykit-trace';
-import { paymentStepTimeoutMs } from '../../src/lib/payment-timing';
+import { ORDER_PAID_TIMEOUT_MS, paymentStepTimeoutMs } from '../../src/lib/payment-timing';
 import { RUN_ID } from '../../src/lib/run';
 import { keepAppiumAlive } from '../../src/lib/session';
 import { recordingFor, runStep } from '../../src/lib/videos';
 import { launchStagingBrowser, type StagingBrowser } from '../../src/web/browser';
 import {
-  checkoutSellerConfirmed,
   clickBuyOnce,
   keepOnlyThisListing,
   openCartFromShop,
@@ -26,11 +27,15 @@ import {
   orderShowsPaid,
   payFromCart,
   revealDigitalDeliveryText,
+  waitForCheckoutSellerConfirmed,
   waitForListingInCart,
 } from '../../src/web/pages/checkout';
 
 const LISTING_SATS = 1_500;
 const BUYER_MINIMUM_SATS = 20_000;
+const WALLET_RESTORE_WARN_MS = 150_000;
+const EXPECTED_BUYER_PUBKY =
+  process.env.BUYER_EXPECTED_PUBKY?.trim() || 'pubky6ihdj1drd8o6w5u3qt59n84nu5nue6cbrmdhuowe7nunfrm9dfjo';
 
 type Cleanup = {
   seller?: StagingBrowser;
@@ -40,13 +45,19 @@ type Cleanup = {
   baseUrl?: string;
   username?: string;
   password?: string;
+  failed: boolean;
 };
 
-const cleanup: Cleanup = {};
+const cleanup: Cleanup = { failed: false };
 
 function listingTitle(): string {
   const run = process.env.GITHUB_RUN_ID || RUN_ID;
   return `e2e-${run}-shop`;
+}
+
+function normalisePubky(pubky: string): string {
+  const trimmed = pubky.trim();
+  return trimmed.startsWith('pubky') ? trimmed : `pubky${trimmed}`;
 }
 
 function interestingCheckoutUrl(url: string): boolean {
@@ -96,7 +107,7 @@ async function approveShopLink(page: Page, link: string, profileName: string): P
 }
 
 async function openSeller(storagePath?: string): Promise<StagingBrowser> {
-  const env = requireJ4Env();
+  const env = requireMarketplaceEnv();
   return launchStagingBrowser({
     baseUrl: env.pubkyAppBaseUrl,
     username: env.basicAuthUser,
@@ -108,9 +119,14 @@ async function openSeller(storagePath?: string): Promise<StagingBrowser> {
 
 describe('Marketplace sell and buy in Bitkit', () => {
   after(async () => {
-    const env = process.env.BITKIT_SELLER_SEED?.trim() ? requireJ4Env() : undefined;
     try {
-      if (!cleanup.seller && cleanup.storagePath && cleanup.baseUrl && cleanup.username && cleanup.password) {
+      if (cleanup.failed) {
+        const webDir = path.resolve('artifacts', 'web', 'marketplace-sell-buy-bitkit');
+        await cleanup.buyer?.saveArtefacts(webDir).catch(() => undefined);
+        await cleanup.seller?.saveArtefacts(webDir).catch(() => undefined);
+      }
+      const env = process.env.BITKIT_SELLER_SEED?.trim() ? requireSellerEnv() : undefined;
+      if (!cleanup.seller && cleanup.storagePath && fs.existsSync(cleanup.storagePath) && cleanup.baseUrl && cleanup.username && cleanup.password) {
         cleanup.seller = await launchStagingBrowser({
           baseUrl: cleanup.baseUrl,
           username: cleanup.username,
@@ -127,15 +143,17 @@ describe('Marketplace sell and buy in Bitkit', () => {
     } finally {
       await cleanup.buyer?.close().catch(() => undefined);
       await cleanup.seller?.close().catch(() => undefined);
+      if (cleanup.storagePath) {
+        fs.rmSync(cleanup.storagePath, { force: true });
+      }
+      fs.rmSync(path.resolve('artifacts', 'seller-session.json'), { force: true });
     }
   });
 
   it('sells a listing and the buyer pays with Bitkit', async function () {
-    this.timeout(70 * 60 * 1000);
-    const skip =
-      process.env.SELLER_SKIP_REASON?.trim() ||
-      process.env.J3_SKIP_REASON?.trim() ||
-      process.env.J4_SKIP_REASON?.trim();
+    this.timeout(30 * 60 * 1000);
+    cleanup.failed = false;
+    const skip = process.env.SELLER_SKIP_REASON?.trim();
     if (skip) {
       console.warn(skip);
       this.skip();
@@ -147,131 +165,147 @@ describe('Marketplace sell and buy in Bitkit', () => {
       return;
     }
 
-    const country = await fetchShopCountry();
-    const blocked = sellingBlockReason(country, 'Shop client-region');
-    if (blocked) throw new Error(blocked);
+    try {
+      const country = await fetchShopCountry();
+      const blocked = sellingBlockReason(country, 'Shop client-region');
+      if (blocked) throw new Error(blocked);
 
-    const env = requireJ4Env();
-    const title = listingTitle();
-    cleanup.baseUrl = env.pubkyAppBaseUrl;
-    cleanup.username = env.basicAuthUser;
-    cleanup.password = env.basicAuthPass;
+      const env = requireMarketplaceEnv();
+      const title = listingTitle();
+      cleanup.baseUrl = env.pubkyAppBaseUrl;
+      cleanup.username = env.basicAuthUser;
+      cleanup.password = env.basicAuthPass;
 
-    await runStep('seller: restore wallet', () => restoreWalletFromSeed(env.sellerSeed, 'seller'));
+      await runStep(
+        'seller: restore wallet',
+        () => restoreWalletFromSeed(env.sellerSeed, 'seller'),
+        undefined,
+        { warnMs: WALLET_RESTORE_WARN_MS },
+      );
 
-    const seller = await openSeller();
-    cleanup.seller = seller;
-    const listing = await signInSellerAndPublish(seller, title, 'seller');
-    cleanup.listingPath = listing.listingPath;
-    const storagePath = path.resolve('artifacts', 'seller-session.json');
-    await seller.context.storageState({ path: storagePath, indexedDB: true });
-    cleanup.storagePath = storagePath;
-    await seller.close();
-    cleanup.seller = undefined;
+      const seller = await openSeller();
+      cleanup.seller = seller;
+      const listing = await signInSellerAndPublish(seller, title, 'seller');
+      cleanup.listingPath = listing.listingPath;
+      const storagePath = path.join(os.tmpdir(), `pubky-e2e-seller-session-${RUN_ID}.json`);
+      await seller.context.storageState({ path: storagePath, indexedDB: true });
+      cleanup.storagePath = storagePath;
+      await seller.close();
+      cleanup.seller = undefined;
 
-    await runStep('buyer: restore wallet', () => restoreWalletFromSeed(env.buyerSeed, 'buyer'));
-    await runStep('buyer: fund wallet', () => ensureBuyerOnchainBalance(BUYER_MINIMUM_SATS));
+      await runStep(
+        'buyer: restore wallet',
+        () => restoreWalletFromSeed(env.buyerSeed, 'buyer'),
+        undefined,
+        { warnMs: WALLET_RESTORE_WARN_MS },
+      );
+      await runStep('buyer: fund wallet', () => ensureBuyerOnchainBalance(BUYER_MINIMUM_SATS));
 
-    const buyer = await launchStagingBrowser({
-      baseUrl: env.pubkyAppBaseUrl,
-      username: env.basicAuthUser,
-      password: env.basicAuthPass,
-      recordVideoTo: recordingFor('Buyer'),
-    });
-    cleanup.buyer = buyer;
-    await runStep('buyer: sign in', async () => {
-      const copied = await copyActivePubky();
-      if (!copied) {
-        throw new Error('Bitkit did not show the buyer pubky, so the buyer cannot sign in.');
-      }
-      const record = await describePubky(copied);
-      await logPubkyRecord(record, 'buyer');
-      if (!record.onStagingHomeserver || !record.hasProfile) {
-        throw new Error(
-          `buyer pubky ${record.pubky} is not an existing staging account (homeserver ${record.homeserver ?? 'unresolved'}, profile absent). This test signs in and does not fall back to SMS sign-up.`,
-        );
-      }
-      try {
-        await signInPubkyWithBitkit(buyer.page, title, 'buyer', { allowSignup: false });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'unknown error';
-        if (message.includes('Authorizing')) {
+      const buyer = await launchStagingBrowser({
+        baseUrl: env.pubkyAppBaseUrl,
+        username: env.basicAuthUser,
+        password: env.basicAuthPass,
+        recordVideoTo: recordingFor('Buyer'),
+      });
+      cleanup.buyer = buyer;
+      await runStep('buyer: sign in', async () => {
+        const copied = await copyActivePubky();
+        if (!copied) {
+          throw new Error('Bitkit did not show the buyer pubky, so the buyer cannot sign in.');
+        }
+        const record = await describePubky(copied);
+        await logPubkyRecord(record, 'buyer');
+        const expectedBuyer = normalisePubky(EXPECTED_BUYER_PUBKY);
+        const sellerPubky = listing.sellerPubky ? normalisePubky(listing.sellerPubky) : '';
+        if (record.pubky !== expectedBuyer) {
           throw new Error(
-            `buyer pubky ${record.pubky} has profile ${record.profileName ?? 'present'} on the staging homeserver, but Bitkit stays on Authorizing`,
+            `Restored buyer pubky ${record.pubky} does not match expected wallet1 pubky ${expectedBuyer}.`,
           );
         }
-        throw new Error(`buyer pubky ${record.pubky} did not sign in. ${message}`);
-      }
-      const pathName = new URL(buyer.page.url()).pathname;
-      if (pathName.includes('/onboarding')) {
-        throw new Error(`buyer pubky ${record.pubky} landed in onboarding (${pathName}) instead of signing in.`);
-      }
-      return record.profileName ? `signed in as ${record.profileName}` : 'signed in';
-    }, (how) => how);
-
-    const stepLimit = paymentStepTimeoutMs();
-    const stopTrace = watchCheckout(buyer.page);
-    try {
-      await runStep('buyer: add to cart', async () => {
-        const added = await withBrowser(() => clickBuyOnce(buyer.page, env.pubkyAppBaseUrl, listing.listingPath));
-        if (!added.approvalLink) return 'added';
-        await approveShopLink(buyer.page, added.approvalLink, title);
-        await withBrowser(() => waitForListingInCart(buyer.page, added.cartCountBefore));
-        return 'added after approval';
-      }, (how) => how);
-      await runStep('buyer: open cart', async () => {
-        await withBrowser(() => openCartFromShop(buyer.page, env.pubkyAppBaseUrl));
-        return withBrowser(() => keepOnlyThisListing(buyer.page, title));
-      }, (how) => how);
-      await runStep('buyer: open checkout', async () => {
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-          const approval = await withBrowser(() => payFromCart(buyer.page));
-          if (!approval) return 'pay clicked';
-          await approveShopLink(buyer.page, approval, title);
+        if (sellerPubky && record.pubky === sellerPubky) {
+          throw new Error(`Buyer pubky ${record.pubky} matches seller pubky ${sellerPubky}. Buyer and seller must be distinct.`);
         }
-        throw new Error('Checkout still asked Bitkit to approve purchases.');
+        if (!record.onStagingHomeserver || !record.hasProfile) {
+          throw new Error(
+            `buyer pubky ${record.pubky} is not an existing staging account (homeserver ${record.homeserver ?? 'unresolved'}, profile absent). This test signs in and does not fall back to SMS sign-up.`,
+          );
+        }
+        try {
+          await signInPubkyWithBitkit(buyer.page, title, 'buyer', { allowSignup: false });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'unknown error';
+          if (message.includes('Authorizing')) {
+            throw new Error(
+              `buyer pubky ${record.pubky} has profile ${record.profileName ?? 'present'} on the staging homeserver, but Bitkit stays on Authorizing`,
+            );
+          }
+          throw new Error(`buyer pubky ${record.pubky} did not sign in. ${message}`);
+        }
+        const pathName = new URL(buyer.page.url()).pathname;
+        if (pathName.includes('/onboarding')) {
+          throw new Error(`buyer pubky ${record.pubky} landed in onboarding (${pathName}) instead of signing in.`);
+        }
+        return record.profileName ? `signed in as ${record.profileName}` : 'signed in';
       }, (how) => how);
-      await runStep('buyer: checkout total', async () => {
-        await completeBitkitPayment();
-        return 'Bitkit payment after Pay';
-      }, (how) => how);
-    } finally {
-      stopTrace();
-    }
-    await runStep('buyer: order paid', async () => {
-      if (await checkoutSellerConfirmed(buyer.page)) {
-        console.log('buyer: checkout shows seller confirmed payment. Opening orders.');
-      }
-      let buyerPaid = await orderShowsPaid(buyer.page, env.pubkyAppBaseUrl, title, stepLimit);
-      if (!buyerPaid) {
-        await withBrowser(() => openCartFromShop(buyer.page, env.pubkyAppBaseUrl));
-        await withBrowser(() => keepOnlyThisListing(buyer.page, title));
-        const approval = await withBrowser(() => payFromCart(buyer.page));
-        if (approval) await approveShopLink(buyer.page, approval, title);
-        if (approval) await withBrowser(() => payFromCart(buyer.page));
-        await completeBitkitPayment();
-        buyerPaid = await orderShowsPaid(buyer.page, env.pubkyAppBaseUrl, title, stepLimit);
-      }
-      if (!buyerPaid) {
-        const excerpt = await ordersExcerpt(buyer.page);
-        throw new Error(`Buyer orders did not show the listing as paid. Page said: ${excerpt}`);
-      }
-      return listing.listingPath;
-    });
-    await runStep('buyer: delivery text', () => revealDigitalDeliveryText(buyer.page, title, 'Delivered by pubky-e2e.'));
-    await buyer.close();
-    cleanup.buyer = undefined;
 
-    const sellerAgain = await openSeller(storagePath);
-    cleanup.seller = sellerAgain;
-    await runStep('seller: orders paid', async () => {
-      const sellerPaid = await orderShowsPaid(sellerAgain.page, env.pubkyAppBaseUrl, title, stepLimit);
-      if (!sellerPaid) {
-        const excerpt = await ordersExcerpt(sellerAgain.page);
-        throw new Error(`Seller orders did not show the listing as paid. Page said: ${excerpt}`);
+      const orderLimit = paymentStepTimeoutMs(ORDER_PAID_TIMEOUT_MS);
+      const stopTrace = watchCheckout(buyer.page);
+      try {
+        await runStep('buyer: add to cart', async () => {
+          const added = await withBrowser(() => clickBuyOnce(buyer.page, env.pubkyAppBaseUrl, listing.listingPath));
+          if (!added.approvalLink) return 'added';
+          await approveShopLink(buyer.page, added.approvalLink, title);
+          await withBrowser(() => waitForListingInCart(buyer.page, added.cartCountBefore));
+          return 'added after approval';
+        }, (how) => how);
+        await runStep('buyer: open cart', async () => {
+          await withBrowser(() => openCartFromShop(buyer.page, env.pubkyAppBaseUrl));
+          return withBrowser(() => keepOnlyThisListing(buyer.page, title));
+        }, (how) => how);
+        await runStep('buyer: open checkout', async () => {
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            const approval = await withBrowser(() => payFromCart(buyer.page));
+            if (!approval) return 'pay clicked';
+            await approveShopLink(buyer.page, approval, title);
+          }
+          throw new Error('Checkout still asked Bitkit to approve purchases.');
+        }, (how) => how);
+        await runStep('buyer: checkout total', async () => {
+          await completeBitkitPayment(LISTING_SATS);
+          return 'Bitkit payment after Pay';
+        }, (how) => how);
+      } finally {
+        stopTrace();
       }
-    });
-    await runStep('buyer: tx check', () => notePurchaseActivity(), (how) => how);
-    console.log(`marketplace: price was ${LISTING_SATS} sats. Buyer minimum funded balance was ${BUYER_MINIMUM_SATS} sats.`);
+      await runStep('buyer: order paid', async () => {
+        if (await waitForCheckoutSellerConfirmed(buyer.page, 15_000)) {
+          console.log('buyer: checkout shows seller confirmed payment. Opening orders.');
+        }
+        const buyerPaid = await orderShowsPaid(buyer.page, env.pubkyAppBaseUrl, title, orderLimit);
+        if (!buyerPaid) {
+          const excerpt = await ordersExcerpt(buyer.page);
+          throw new Error(`Buyer orders did not show ${title} as paid. Page said: ${excerpt}`);
+        }
+        return listing.listingPath;
+      });
+      await runStep('buyer: delivery text', () => revealDigitalDeliveryText(buyer.page, title, 'Delivered by pubky-e2e.'));
+      await buyer.close();
+      cleanup.buyer = undefined;
+
+      const sellerAgain = await openSeller(storagePath);
+      cleanup.seller = sellerAgain;
+      await runStep('seller: orders paid', async () => {
+        const sellerPaid = await orderShowsPaid(sellerAgain.page, env.pubkyAppBaseUrl, title, orderLimit);
+        if (!sellerPaid) {
+          const excerpt = await ordersExcerpt(sellerAgain.page);
+          throw new Error(`Seller orders did not show ${title} as paid. Page said: ${excerpt}`);
+        }
+      });
+      await runStep('buyer: tx check', () => notePurchaseActivity(), (how) => how);
+      console.log(`marketplace: price was ${LISTING_SATS} sats. Buyer minimum funded balance was ${BUYER_MINIMUM_SATS} sats.`);
+    } catch (error) {
+      cleanup.failed = true;
+      throw error;
+    }
   });
 });
