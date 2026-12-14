@@ -299,21 +299,6 @@ export async function revealDigitalDeliveryText(page: Page, title: string, expec
   }
 }
 
-/** The checkout copy the shop shows once the seller has accepted the Bitkit payment. */
-export async function checkoutSellerConfirmed(page: Page): Promise<boolean> {
-  return /seller confirmed payment/i.test(await frameText(page));
-}
-
-/** Polls checkout briefly for seller confirmation before navigating to /orders. */
-export async function waitForCheckoutSellerConfirmed(page: Page, timeoutMs = 15_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await checkoutSellerConfirmed(page)) return true;
-    await page.waitForTimeout(1_000);
-  }
-  return false;
-}
-
 /** True only when the specific order card for title shows a Paid/Confirmed/Completed/Delivered status. */
 export async function orderShowsPaid(
   page: Page,
@@ -324,6 +309,7 @@ export async function orderShowsPaid(
   await openShopPath(page, baseUrl, '/shop/marketplace/orders');
   const frame = shopFrame(page);
   const deadline = Date.now() + timeoutMs;
+  let lastReloadAt = Date.now();
   while (Date.now() < deadline) {
     const card = await findOrderCard(frame, title);
     if (card) {
@@ -331,6 +317,11 @@ export async function orderShowsPaid(
       if (cardText.includes(title) && /\b(paid|confirmed|completed|delivered)\b/i.test(cardText)) {
         return true;
       }
+    }
+    if (Date.now() - lastReloadAt >= 20_000 && Date.now() + 5_000 < deadline) {
+      await openShopPath(page, baseUrl, '/shop/marketplace/orders');
+      lastReloadAt = Date.now();
+      continue;
     }
     await page.waitForTimeout(2_000);
   }
