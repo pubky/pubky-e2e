@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { detectBitkitPaymentError, findPaymentRequestPayId, newestActivityRow } from '../../src/lib/bitkit-xml';
+import {
+  detectBitkitPaymentError,
+  findPaymentRequestPayId,
+  newestActivityRow,
+  paymentSliderReadyInXml,
+} from '../../src/lib/bitkit-xml';
 import {
   formatPaykitLatencyMarkdown,
   recordPaykitStage,
@@ -89,6 +94,19 @@ describe('bitkit-xml', () => {
 
     const errTextXml = '<hierarchy><android.widget.TextView text="Insufficient funds for fee" /></hierarchy>';
     assert.equal(detectBitkitPaymentError(errTextXml), 'Insufficient funds for fee');
+  });
+
+  it('requires SendConfirmToggleDetails on PaymentRequestConfirm before slider is ready', () => {
+    const loadingXml =
+      '<hierarchy><android.view.View resource-id="PaymentRequestConfirm"><android.view.View resource-id="GRAB" enabled="true" /></android.view.View></hierarchy>';
+    assert.equal(paymentSliderReadyInXml(loadingXml), false);
+
+    const readyXml =
+      '<hierarchy><android.view.View resource-id="PaymentRequestConfirm"><android.view.View resource-id="SendConfirmToggleDetails" /><android.view.View resource-id="GRAB" enabled="true" /></android.view.View></hierarchy>';
+    assert.equal(paymentSliderReadyInXml(readyXml), true);
+
+    const genericSendXml = '<hierarchy><android.view.View resource-id="GRAB" enabled="true" /></hierarchy>';
+    assert.equal(paymentSliderReadyInXml(genericSendXml), true);
   });
 });
 

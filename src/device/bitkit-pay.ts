@@ -4,6 +4,7 @@ import {
   detectBitkitPaymentError,
   findPaymentRequestPayId,
   newestActivityRow,
+  paymentSliderReadyInXml,
   type ActivityRowSummary,
 } from '../lib/bitkit-xml';
 import { depositRegtestCoins, mineRegtestBlocks } from '../lib/blocktank';
@@ -163,6 +164,7 @@ function visiblePaymentControls(xml: string): string {
   const ids = [
     'GRAB',
     'SendConfirmation',
+    'SendConfirmToggleDetails',
     'PaymentRequestsBell',
     'PaymentRequestsSheet',
     'PaymentRequestConfirm',
@@ -328,7 +330,7 @@ export async function completeBitkitPayment(expectedSats?: number): Promise<void
   while (Date.now() < sliderDeadline) {
     const xml = await screenXml();
     failIfBitkitError('SendConfirmation shown', xml);
-    if (xmlHasId(xml, 'GRAB') && (await grabReady())) {
+    if (paymentSliderReadyInXml(xml) && (await grabReady())) {
       const now = Date.now();
       recordPaykitStage('SendConfirmation shown', sliderStarted, now, `path=${deliveryPath}`);
       finishPaymentStep('buyer: SendConfirmation shown', origin, sliderStarted, `path=${deliveryPath}`);

@@ -96,3 +96,23 @@ export function detectBitkitPaymentError(xml: string): string | undefined {
   const matched = texts.find((text) => PAYMENT_ERROR_TEXT.test(text));
   return matched;
 }
+
+/**
+ * True when the Bitkit swipe-to-pay slider is genuinely ready for a single drag.
+ * On PaymentRequestConfirm, Compose exposes GRAB with enabled="true" while the thumb
+ * still shows a loading spinner; SendConfirmToggleDetails ("Show Details") renders
+ * only once loading finishes and the thumb switches to the swipe arrow.
+ */
+export function paymentSliderReadyInXml(xml: string): boolean {
+  const hasGrab = xml.includes('resource-id="GRAB"') || xml.includes('content-desc="GRAB"');
+  if (!hasGrab) return false;
+  const onPaymentRequestConfirm =
+    xml.includes('resource-id="PaymentRequestConfirm"') || xml.includes('content-desc="PaymentRequestConfirm"');
+  if (onPaymentRequestConfirm) {
+    return (
+      xml.includes('resource-id="SendConfirmToggleDetails"') ||
+      xml.includes('content-desc="SendConfirmToggleDetails"')
+    );
+  }
+  return true;
+}
