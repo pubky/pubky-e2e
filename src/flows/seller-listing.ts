@@ -102,15 +102,18 @@ export async function signInPubkyWithBitkit(
         stopKeepAlive = undefined;
       }
     }
-    if (!registered) {
+    const pathName = new URL(page.url()).pathname;
+    if (!registered || pathName.includes('/onboarding')) {
       if (options?.allowSignup === false) {
         throw new Error(
-          'Bitkit stayed on Authorizing after the approval was sent. The relay did not confirm the sign-in.',
+          pathName.includes('/onboarding')
+            ? `Sign-in landed in onboarding (${pathName}) instead of an existing account.`
+            : 'Bitkit stayed on Authorizing after the approval was sent. The relay did not confirm the sign-in.',
         );
       }
-      await signUpPubkyWithSms(page, env, profileName, logPrefix);
+      if (!registered) await signUpPubkyWithSms(page, env, profileName, logPrefix);
     }
-    if (new URL(page.url()).pathname.includes('/onboarding/profile')) {
+    if (options?.allowSignup !== false && new URL(page.url()).pathname.includes('/onboarding/profile')) {
       await finishOnboarding(page, profileName, 'Signed up by pubky-e2e');
     }
   } finally {

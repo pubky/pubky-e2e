@@ -8,7 +8,7 @@ import {
 } from '../../src/device/bitkit-pay';
 import { copyActivePubky, describePubky, logPubkyRecord } from '../../src/device/bitkit-pubky';
 import { restoreWalletFromSeed } from '../../src/device/bitkit-wallet';
-import { deleteListing, signInPubkyWithBitkit, signInSellerAndPublish, signUpPubkyWithSms } from '../../src/flows/seller-listing';
+import { deleteListing, signInPubkyWithBitkit, signInSellerAndPublish } from '../../src/flows/seller-listing';
 import { requireJ4Env } from '../../src/lib/env';
 import { fetchShopCountry, sellingBlockReason } from '../../src/lib/exit-country';
 import { safeTraceLine, safeTraceUrl, writePaykitTrace } from '../../src/lib/paykit-trace';
@@ -168,16 +168,6 @@ describe('Marketplace sell and buy in Bitkit', () => {
     await runStep('buyer: restore wallet', () => restoreWalletFromSeed(env.buyerSeed, 'buyer'));
     await runStep('buyer: fund wallet', () => ensureBuyerOnchainBalance(BUYER_MINIMUM_SATS));
 
-    const copied = await copyActivePubky();
-    let registeredOnStaging = false;
-    let buyerPubky = '';
-    if (copied) {
-      const record = await describePubky(copied);
-      await logPubkyRecord(record, 'buyer');
-      buyerPubky = record.pubky;
-      registeredOnStaging = record.onStagingHomeserver && record.hasProfile;
-    }
-
     const buyer = await launchStagingBrowser({
       baseUrl: env.pubkyAppBaseUrl,
       username: env.basicAuthUser,
@@ -186,9 +176,16 @@ describe('Marketplace sell and buy in Bitkit', () => {
     });
     cleanup.buyer = buyer;
     await runStep('buyer: sign in', async () => {
-      if (!registeredOnStaging) {
-        await signUpPubkyWithSms(buyer.page, env, title, 'buyer');
-        return 'signed up';
+      const copied = await copyActivePubky();
+      if (!copied) {
+        throw new Error('Bitkit did not show the buyer pubky, so the buyer cannot sign in.');
+      }
+      const record = await describePubky(copied);
+      await logPubkyRecord(record, 'buyer');
+      if (!record.onStagingHomeserver || !record.hasProfile) {
+        throw new Error(
+          `buyer pubky ${record.pubky} is not an existing staging account (homeserver ${record.homeserver ?? 'unresolved'}, profile absent). This test signs in and does not fall back to SMS sign-up.`,
+        );
       }
       try {
         await signInPubkyWithBitkit(buyer.page, title, 'buyer', { allowSignup: false });
@@ -196,12 +193,16 @@ describe('Marketplace sell and buy in Bitkit', () => {
         const message = error instanceof Error ? error.message : 'unknown error';
         if (message.includes('Authorizing')) {
           throw new Error(
-            `buyer pubky ${buyerPubky} is on the staging homeserver with a profile, but Bitkit stays on Authorizing`,
+            `buyer pubky ${record.pubky} has profile ${record.profileName ?? 'present'} on the staging homeserver, but Bitkit stays on Authorizing`,
           );
         }
-        throw error;
+        throw new Error(`buyer pubky ${record.pubky} did not sign in. ${message}`);
       }
-      return 'signed in';
+      const pathName = new URL(buyer.page.url()).pathname;
+      if (pathName.includes('/onboarding')) {
+        throw new Error(`buyer pubky ${record.pubky} landed in onboarding (${pathName}) instead of signing in.`);
+      }
+      return record.profileName ? `signed in as ${record.profileName}` : 'signed in';
     }, (how) => how);
 
     const stepLimit = paymentStepTimeoutMs();

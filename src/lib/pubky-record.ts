@@ -1,4 +1,4 @@
-import { Pubky, PublicKey } from '@synonymdev/pubky';
+import { Pubky, PublicKey, resolvePubky } from '@synonymdev/pubky';
 
 /**
  * Homeserver resolved from a pubky that already has a profile on staging.
@@ -11,6 +11,8 @@ export type PubkyRecord = {
   homeserver?: string;
   onStagingHomeserver: boolean;
   hasProfile: boolean;
+  /** Name in profile.json when the homeserver has one. */
+  profileName?: string;
 };
 
 function normalisePubky(value: string): string {
@@ -37,13 +39,26 @@ export async function describePubky(value: string): Promise<PubkyRecord> {
   }
   const onStagingHomeserver = homeserver === STAGING_HOMESERVER_PUBKY;
   let hasProfile = false;
+  let profileName: string | undefined;
   if (onStagingHomeserver) {
+    // The SDK transport rejects pubky:// URLs. resolvePubky turns the path into https://_pubky.<key>/storage/...
+    const transport = resolvePubky(`${pubky}/pub/pubky.app/profile.json`);
+    let response: Response;
     try {
-      const response = await client.client.fetch(`pubky://${key.z32()}/pub/pubky.app/profile.json`);
-      hasProfile = response.ok;
-    } catch {
-      hasProfile = false;
+      response = await client.client.fetch(transport);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'unknown error';
+      throw new Error(`profile.json lookup failed for ${pubky}: ${message.slice(0, 180)}`);
+    }
+    hasProfile = response.ok;
+    if (response.ok) {
+      const body: unknown = await response.json().catch(() => undefined);
+      if (body && typeof body === 'object' && 'name' in body && typeof body.name === 'string') {
+        profileName = body.name.slice(0, 80);
+      }
+    } else {
+      console.log(`profile.json for ${pubky} returned HTTP ${response.status}.`);
     }
   }
-  return { pubky, homeserver, onStagingHomeserver, hasProfile };
+  return { pubky, homeserver, onStagingHomeserver, hasProfile, profileName };
 }

@@ -35,8 +35,11 @@ export async function copyActivePubky(): Promise<string | undefined> {
 export async function logPubkyRecord(record: PubkyRecord, logPrefix: string): Promise<void> {
   console.log(`${logPrefix}: pubky ${record.pubky}`);
   console.log(`${logPrefix}: PKARR homeserver ${record.homeserver ?? 'none'}`);
+  const profile = record.hasProfile
+    ? `present${record.profileName ? ` (${record.profileName})` : ''}`
+    : 'absent';
   console.log(
-    `${logPrefix}: staging homeserver ${record.onStagingHomeserver ? 'matches' : 'does not match'}, profile ${record.hasProfile ? 'present' : 'absent'}`,
+    `${logPrefix}: staging homeserver ${record.onStagingHomeserver ? 'matches' : 'does not match'}, profile ${profile}`,
   );
 }
 
