@@ -4,6 +4,7 @@ import {
   confirmInputOnKeyboard,
   elementById,
   enterAddressViaScanPrompt,
+  swipeFullScreen,
   tap,
   typeText,
 } from '@bitkit/helpers/actions';
@@ -30,48 +31,14 @@ export type PubkyAuthContext = {
   journey?: string;
 };
 
-async function authSheetIsShowing(): Promise<boolean> {
-  if (await authorizeStillShowing()) return true;
-  if (await elementById('PubkySignupHomeserver').isDisplayed().catch(() => false)) return true;
-  if (await elementById('PubkyAuthOK').isDisplayed().catch(() => false)) return true;
-  return textDisplayed('Authorizing');
-}
-
-/**
- * A short swipe inside the approval sheet. A full-screen swipe runs on the
- * wallet home when this is called before the sheet exists, and that scrolls
- * the activity list off screen.
- */
-async function swipeInsideAuthSheet(): Promise<void> {
-  const rect = await driver.getWindowRect();
-  const x = Math.round(rect.width / 2);
-  const startY = Math.round(rect.height * 0.62);
-  const endY = Math.round(rect.height * 0.46);
-  await driver.performActions([
-    {
-      type: 'pointer',
-      id: 'finger1',
-      parameters: { pointerType: 'touch' },
-      actions: [
-        { type: 'pointerMove', duration: 0, x, y: startY },
-        { type: 'pointerDown', button: 0 },
-        { type: 'pointerMove', duration: 280, x, y: endY },
-        { type: 'pointerUp', button: 0 },
-      ],
-    },
-  ]);
-  await driver.releaseActions();
-}
-
-/** Scrolls the signup sheet until Authorize is visible. Does nothing on the home screen. */
-async function revealAuthorizeOnSheet(timeoutMs: number): Promise<void> {
+async function swipeUntil(testId: string, timeoutMs: number): Promise<boolean> {
+  const target = elementById(testId);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await authorizeStillShowing()) return;
-    if (!(await authSheetIsShowing())) return;
-    await swipeInsideAuthSheet();
-    await driver.pause(300);
+    if (await target.isDisplayed().catch(() => false)) return true;
+    await swipeFullScreen('up', { upStartYPercent: 0.75, upEndYPercent: 0.35 });
   }
+  return target.isDisplayed().catch(() => false);
 }
 
 async function authorizeStillShowing(): Promise<boolean> {
@@ -337,15 +304,7 @@ export async function authorisePubkyLink(
   } finally {
     logger.setLevel('webdriver', 'info');
   }
-  const sheetDeadline = Date.now() + 15_000;
-  while (Date.now() < sheetDeadline) {
-    if (await authorizeStillShowing()) break;
-    if (await elementById('PubkySignupHomeserver').isDisplayed().catch(() => false)) break;
-    await driver.pause(300);
-  }
-  if (!(await authorizeStillShowing())) {
-    await revealAuthorizeOnSheet(8_000);
-  }
+  await swipeUntil('PubkySignupHomeserver', 12_000);
   await elementById('PubkyAuthAuthorize').waitForDisplayed({ timeout: 30_000 });
   await pressAuthorizeUntilDismissed();
   return waitForApprovalResult(profileName);
