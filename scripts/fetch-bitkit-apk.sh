@@ -4,9 +4,10 @@
 # Resolution order:
 #   1. BITKIT_APK_PATH, copied into aut/bitkit_e2e.apk
 #   2. An existing aut/bitkit_e2e.apk, unless BITKIT_APK_REFRESH=1 or BITKIT_APK_VERSION is set
-#   3. A pubky-e2e GitHub release. BITKIT_APK_VERSION may be "v1.2.3" or "bitkit-v1.2.3".
-#      Otherwise the newest release whose tag starts with bitkit- and whose assets
-#      include bitkit_e2e.apk.
+#   3. A pubky-e2e GitHub release. BITKIT_APK_VERSION may be "v1.2.3" or "bitkit-v1.2.3",
+#      including a prerelease branch or commit build.
+#      Otherwise the newest full release whose tag starts with bitkit- and whose assets
+#      include bitkit_e2e.apk. Prereleases are never the default.
 set -euo pipefail
 
 # Actions sets GITHUB_TOKEN. Current gh refuses to run until GH_TOKEN is set as well.
@@ -60,7 +61,7 @@ else
   while true; do
     release_tag="$(
       gh api "repos/${REPO}/releases?per_page=100" \
-        --jq '[.[] | select(.draft | not) | select(.tag_name | startswith("bitkit-")) | select(any(.assets[]; .name == "bitkit_e2e.apk"))][0].tag_name // ""'
+        --jq '[.[] | select(.draft | not) | select(.prerelease | not) | select(.tag_name | startswith("bitkit-")) | select(any(.assets[]; .name == "bitkit_e2e.apk"))][0].tag_name // ""'
     )"
     if [[ -n "$release_tag" && "$release_tag" != "null" ]]; then
       break
@@ -69,13 +70,13 @@ else
       release_tag=""
       break
     fi
-    echo "No bitkit-* release with bitkit_e2e.apk yet. Waiting for the APK workflow."
+    echo "No full bitkit-* release with bitkit_e2e.apk yet. Waiting for the APK workflow."
     sleep 30
   done
 fi
 
 if [[ -z "$release_tag" || "$release_tag" == "null" ]]; then
-  echo "No pubky-e2e release tagged bitkit-* carries bitkit_e2e.apk yet." >&2
+  echo "No full pubky-e2e release tagged bitkit-* carries bitkit_e2e.apk yet." >&2
   echo "Run the Bitkit regtest APK workflow, or set BITKIT_APK_PATH / BITKIT_APK_VERSION." >&2
   exit 1
 fi
