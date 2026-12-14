@@ -42,6 +42,7 @@ export async function describePubky(value: string): Promise<PubkyRecord> {
   let profileName: string | undefined;
   if (onStagingHomeserver) {
     // The SDK transport rejects pubky:// URLs. resolvePubky turns the path into https://_pubky.<key>/storage/...
+    // A transport error fails the step. Treating that rejection as a missing profile sent the buyer through SMS sign-up.
     const transport = resolvePubky(`${pubky}/pub/pubky.app/profile.json`);
     let response: Response;
     try {
