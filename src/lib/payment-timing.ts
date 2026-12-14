@@ -1,14 +1,21 @@
 import { logStepPass, notePaymentMilestone } from './videos';
 
+function envTimeoutMs(name: string, defaultMs: number): number {
+  const raw = process.env[name];
+  if (!raw) return defaultMs;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 10_000 ? value : defaultMs;
+}
+
 /**
  * Payment step bounds. Slower than 30s is warned as a pain point while the step still passes.
- * Generous timeouts accommodate observed Paykit delivery and SendConfirmation latency without retries;
- * genuine error screens fail fast immediately.
+ * Generous configurable timeouts accommodate observed Paykit delivery and SendConfirmation latency
+ * without retries; genuine error screens fail fast immediately.
  */
-export const PAYMENT_REQUEST_TIMEOUT_MS = 300_000;
-export const PAYMENT_SLIDER_TIMEOUT_MS = 300_000;
-export const PAYMENT_SUCCESS_TIMEOUT_MS = 180_000;
-export const ORDER_PAID_TIMEOUT_MS = 90_000;
+export const PAYMENT_REQUEST_TIMEOUT_MS = envTimeoutMs('PAYMENT_REQUEST_TIMEOUT_MS', 720_000);
+export const PAYMENT_SLIDER_TIMEOUT_MS = envTimeoutMs('PAYMENT_SLIDER_TIMEOUT_MS', 720_000);
+export const PAYMENT_SUCCESS_TIMEOUT_MS = envTimeoutMs('PAYMENT_SUCCESS_TIMEOUT_MS', 300_000);
+export const ORDER_PAID_TIMEOUT_MS = envTimeoutMs('ORDER_PAID_TIMEOUT_MS', 300_000);
 
 export function paymentStepWarnMs(): number {
   const value = Number(process.env.PAYMENT_STEP_WARN_MS ?? '30000');

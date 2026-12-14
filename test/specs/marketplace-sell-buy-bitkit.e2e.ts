@@ -167,7 +167,7 @@ describe('Marketplace sell and buy in Bitkit', () => {
   });
 
   it('sells a listing and the buyer pays with Bitkit', async function () {
-    this.timeout(30 * 60 * 1000);
+    this.timeout(45 * 60 * 1000);
     cleanup.failed = false;
     const skip = process.env.SELLER_SKIP_REASON?.trim();
     if (skip) {

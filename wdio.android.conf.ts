@@ -58,7 +58,7 @@ export const config: WebdriverIO.Config = {
   reporters: ['spec'],
   mochaOpts: {
     ui: 'bdd',
-    timeout: 30 * 60 * 1000,
+    timeout: 45 * 60 * 1000,
   },
   onPrepare: () => {
     fs.rmSync(path.resolve('artifacts', 'active-wallet.txt'), { force: true });

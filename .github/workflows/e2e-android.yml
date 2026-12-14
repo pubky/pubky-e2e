@@ -271,9 +271,9 @@ jobs:
             bash -euo pipefail -c 'case "$MOCHA_GREP" in *signup*) ;; *) if [ -n "${BLOCKTANK_REGTEST_AUTH:-}" ]; then npx tsx scripts/mine-regtest-blocks.ts 2; fi ;; esac'
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
-          # A step over 30s is warned. Generous 5m timeouts accommodate Paykit latency without retries.
+          # A step over 30s is warned. Generous 12m timeouts accommodate Paykit latency without retries.
           PAYMENT_STEP_WARN_MS: "30000"
-          PAYMENT_STEP_TIMEOUT_MS: "300000"
+          PAYMENT_STEP_TIMEOUT_MS: "720000"
           BITKIT_APK_TAG: ${{ steps.apk_tag.outputs.tag }}
 
       - name: Summarise suite

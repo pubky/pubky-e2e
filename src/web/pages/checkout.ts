@@ -304,24 +304,32 @@ export async function orderShowsPaid(
   page: Page,
   baseUrl: string,
   title: string,
-  timeoutMs = 60_000,
+  timeoutMs = 300_000,
 ): Promise<boolean> {
   await openShopPath(page, baseUrl, '/shop/marketplace/orders');
   const frame = shopFrame(page);
   const deadline = Date.now() + timeoutMs;
-  let lastReloadAt = Date.now();
+  let selectedAllTab = false;
   while (Date.now() < deadline) {
+    if (!selectedAllTab) {
+      const allButton = frame.getByRole('button', { name: /^All\b/i }).first();
+      const allTab = frame.getByRole('tab', { name: /^All\b/i }).first();
+      const target = (await allButton.isVisible().catch(() => false))
+        ? allButton
+        : (await allTab.isVisible().catch(() => false))
+          ? allTab
+          : undefined;
+      if (target) {
+        await target.click().catch(() => undefined);
+        selectedAllTab = true;
+      }
+    }
     const card = await findOrderCard(frame, title);
     if (card) {
       const cardText = (await card.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
       if (cardText.includes(title) && /\b(paid|confirmed|completed|delivered)\b/i.test(cardText)) {
         return true;
       }
-    }
-    if (Date.now() - lastReloadAt >= 20_000 && Date.now() + 5_000 < deadline) {
-      await openShopPath(page, baseUrl, '/shop/marketplace/orders');
-      lastReloadAt = Date.now();
-      continue;
     }
     await page.waitForTimeout(2_000);
   }
