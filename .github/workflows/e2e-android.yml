@@ -266,17 +266,9 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
           script: |
-            set -euo pipefail
             bash scripts/verify-emulator-egress.sh
             bash scripts/hide-android-navigation.sh
-            case "$MOCHA_GREP" in
-              *signup*) ;;
-              *)
-                if [ -n "${BLOCKTANK_REGTEST_AUTH:-}" ]; then
-                  npx tsx scripts/mine-regtest-blocks.ts 2
-                fi
-                ;;
-            esac
+            bash -euo pipefail -c 'case "$MOCHA_GREP" in *signup*) ;; *) if [ -n "${BLOCKTANK_REGTEST_AUTH:-}" ]; then npx tsx scripts/mine-regtest-blocks.ts 2; fi ;; esac'
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
           # A step over 30s is warned. Tight per-step bounds fail fast when a step is wedged.
