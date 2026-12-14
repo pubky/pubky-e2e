@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { restoreWalletFromSeed } from '../../src/device/bitkit-wallet';
 import { deleteListing, deleteStaleListings, signInSellerAndPublish } from '../../src/flows/seller-listing';
-import { requireJ3Env } from '../../src/lib/env';
+import { requireSellerEnv } from '../../src/lib/env';
 import { fetchShopCountry, sellingBlockReason } from '../../src/lib/exit-country';
 import { RUN_ID } from '../../src/lib/run';
 import { currentRecording, runStep } from '../../src/lib/videos';
@@ -28,10 +28,10 @@ describe('Seller listing approved in Bitkit', () => {
     if (!web) return;
     try {
       if (cleanup.listingPath) {
-        await deleteListing(web.page, requireJ3Env().pubkyAppBaseUrl, cleanup.listingPath);
+        await deleteListing(web.page, requireSellerEnv().pubkyAppBaseUrl, cleanup.listingPath);
       }
       if (cleanup.pubky && cleanup.title) {
-        await deleteStaleListings(web.page, requireJ3Env().pubkyAppBaseUrl, cleanup.pubky, cleanup.title);
+        await deleteStaleListings(web.page, requireSellerEnv().pubkyAppBaseUrl, cleanup.pubky, cleanup.title);
       }
       console.log('seller listing cleanup: listing delete attempted');
     } catch (error) {
@@ -47,7 +47,7 @@ describe('Seller listing approved in Bitkit', () => {
   });
 
   it('lists a regtest item as the seller wallet', async function () {
-    const skip = process.env.J3_SKIP_REASON?.trim();
+    const skip = process.env.SELLER_SKIP_REASON?.trim();
     if (skip) {
       console.warn(skip);
       this.skip();
@@ -58,7 +58,7 @@ describe('Seller listing approved in Bitkit', () => {
     const blocked = sellingBlockReason(country, 'Shop client-region');
     if (blocked) throw new Error(blocked);
 
-    const env = requireJ3Env();
+    const env = requireSellerEnv();
     const title = listingTitle();
     cleanup.title = title;
 

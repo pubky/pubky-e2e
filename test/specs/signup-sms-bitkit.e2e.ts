@@ -5,7 +5,7 @@ import { readPubkyFromProfileCopy } from '@bitkit/helpers/profile';
 import { reinstallApp } from '@bitkit/helpers/setup';
 import { authoriseSignupInBitkit } from '../../src/device/bitkit-signup';
 import { noteActiveWallet, saveBitkitSetupLogcat } from '../../src/device/bitkit-wallet';
-import { requireJ2Env } from '../../src/lib/env';
+import { requireSignupEnv } from '../../src/lib/env';
 import { RUN_ID } from '../../src/lib/run';
 import { keepAppiumAlive } from '../../src/lib/session';
 import { currentRecording, runStep } from '../../src/lib/videos';
@@ -16,7 +16,7 @@ import { chooseBitkit, copySignupGrant, finishOnboarding, submitSmsCode, waitFor
 
 describe('SMS sign-up approved in Bitkit', () => {
   it('signs up on staging with SMS and Bitkit', async () => {
-    const env = requireJ2Env();
+    const env = requireSignupEnv();
     const profileName = `e2e-${RUN_ID}`;
     const post = `Hello from E2E ${RUN_ID}`;
     let web: StagingBrowser | undefined;
