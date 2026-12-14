@@ -270,9 +270,14 @@ export async function completeBitkitPayment(expectedSats?: number): Promise<void
       !xmlHasId(xml, 'SendConfirmation') &&
       (await displayed('PaymentRequestsBell'))
     ) {
+      const waitSinceTapMs = Date.now() - tappedListPayAt;
       reopenedListFromBell = true;
       tappedListPay = false;
-      console.log('buyer: PaymentRequestsBell still visible 35s after tapping Pay; reopening payment requests list once.');
+      logStepWarn(
+        'buyer: payment request bell reopen',
+        waitSinceTapMs,
+        'Bitkit beginPaymentRequest/isPresentingPaymentRequest race dismissed PaymentRequestsSheet without opening SendConfirmation; reopening PaymentRequestsBell once',
+      );
       await tap('PaymentRequestsBell');
       await driver.pause(600);
       continue;
