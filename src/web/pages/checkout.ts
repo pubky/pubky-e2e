@@ -299,6 +299,25 @@ export async function revealDigitalDeliveryText(page: Page, title: string, expec
   }
 }
 
+/**
+ * Opens Orders via the in-SPA section nav so the live in-memory marketplaceSession
+ * (required by SellerPaymentConfirmCoordinator) is preserved. Falls back to openShopPath
+ * only when the nav item is missing or the page is not in the shop.
+ */
+export async function openOrdersFromShop(page: Page, baseUrl: string): Promise<void> {
+  if (shopShows(page, '/marketplace/orders')) return;
+  const nav = shopFrame(page).getByTestId('marketplace-section-nav').getByRole('link', { name: /orders/i });
+  if (await nav.first().isVisible().catch(() => false)) {
+    await nav.first().click();
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && !shopShows(page, '/marketplace/orders')) {
+      await page.waitForTimeout(250);
+    }
+    if (shopShows(page, '/marketplace/orders')) return;
+  }
+  await openShopPath(page, baseUrl, '/shop/marketplace/orders');
+}
+
 /** True only when the specific order card for title shows a Paid/Confirmed/Completed/Delivered status. */
 export async function orderShowsPaid(
   page: Page,
@@ -306,7 +325,7 @@ export async function orderShowsPaid(
   title: string,
   timeoutMs = 300_000,
 ): Promise<boolean> {
-  await openShopPath(page, baseUrl, '/shop/marketplace/orders');
+  await openOrdersFromShop(page, baseUrl);
   const frame = shopFrame(page);
   const deadline = Date.now() + timeoutMs;
   let selectedAllTab = false;

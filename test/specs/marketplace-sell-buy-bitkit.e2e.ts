@@ -24,6 +24,7 @@ import {
   clickBuyOnce,
   keepOnlyThisListing,
   openCartFromShop,
+  openOrdersFromShop,
   ordersExcerpt,
   orderShowsPaid,
   payFromCart,
@@ -41,11 +42,7 @@ type Cleanup = {
   seller?: StagingBrowser;
   buyer?: StagingBrowser;
   listingPath?: string;
-  storagePath?: string;
   buyerStoragePath?: string;
-  baseUrl?: string;
-  username?: string;
-  password?: string;
   failed: boolean;
 };
 
@@ -107,14 +104,13 @@ async function approveShopLink(page: Page, link: string, profileName: string): P
   await authorisePubkyLink(link, profileName, { page, journey: 'buyer payment' });
 }
 
-async function openSeller(storagePath?: string): Promise<StagingBrowser> {
+async function openSeller(): Promise<StagingBrowser> {
   const env = requireMarketplaceEnv();
   return launchStagingBrowser({
     baseUrl: env.pubkyAppBaseUrl,
     username: env.basicAuthUser,
     password: env.basicAuthPass,
-    storageState: storagePath,
-    recordVideoTo: storagePath ? recordingFor('Seller orders') : recordingFor('Seller'),
+    recordVideoTo: recordingFor('Seller'),
   });
 }
 
@@ -138,14 +134,6 @@ describe('Marketplace sell and buy in Bitkit', () => {
         await cleanup.seller?.saveArtefacts(webDir).catch(() => undefined);
       }
       const env = process.env.BITKIT_SELLER_SEED?.trim() ? requireSellerEnv() : undefined;
-      if (!cleanup.seller && cleanup.storagePath && fs.existsSync(cleanup.storagePath) && cleanup.baseUrl && cleanup.username && cleanup.password) {
-        cleanup.seller = await launchStagingBrowser({
-          baseUrl: cleanup.baseUrl,
-          username: cleanup.username,
-          password: cleanup.password,
-          storageState: cleanup.storagePath,
-        });
-      }
       if (cleanup.seller && cleanup.listingPath && env) {
         await deleteListing(cleanup.seller.page, env.pubkyAppBaseUrl, cleanup.listingPath);
         console.log('seller: delete listing finished');
@@ -156,9 +144,6 @@ describe('Marketplace sell and buy in Bitkit', () => {
       writePaykitLatencyReport();
       await cleanup.buyer?.close().catch(() => undefined);
       await cleanup.seller?.close().catch(() => undefined);
-      if (cleanup.storagePath) {
-        fs.rmSync(cleanup.storagePath, { force: true });
-      }
       if (cleanup.buyerStoragePath) {
         fs.rmSync(cleanup.buyerStoragePath, { force: true });
       }
@@ -188,9 +173,6 @@ describe('Marketplace sell and buy in Bitkit', () => {
 
       const env = requireMarketplaceEnv();
       const title = listingTitle();
-      cleanup.baseUrl = env.pubkyAppBaseUrl;
-      cleanup.username = env.basicAuthUser;
-      cleanup.password = env.basicAuthPass;
 
       await runStep(
         'seller: restore wallet',
@@ -203,11 +185,9 @@ describe('Marketplace sell and buy in Bitkit', () => {
       cleanup.seller = seller;
       const listing = await signInSellerAndPublish(seller, title, 'seller');
       cleanup.listingPath = listing.listingPath;
-      const storagePath = path.join(os.tmpdir(), `pubky-e2e-seller-session-${RUN_ID}.json`);
-      await seller.context.storageState({ path: storagePath, indexedDB: true });
-      cleanup.storagePath = storagePath;
-      await seller.close();
-      cleanup.seller = undefined;
+      // Keep the live seller page open on /shop/marketplace/orders via in-SPA navigation
+      // so its in-memory marketplaceSession stays active for SellerPaymentConfirmCoordinator.
+      await withBrowser(() => openOrdersFromShop(seller.page, env.pubkyAppBaseUrl));
 
       await runStep(
         'buyer: restore wallet',
@@ -296,13 +276,14 @@ describe('Marketplace sell and buy in Bitkit', () => {
       await buyer.close();
       cleanup.buyer = undefined;
 
-      const sellerAgain = await openSeller(storagePath);
-      cleanup.seller = sellerAgain;
       await runStep('buyer: seller sees paid', async () => {
         const startedAt = Date.now();
-        const sellerPaid = await orderShowsPaid(sellerAgain.page, env.pubkyAppBaseUrl, title, orderLimit);
+        const sellerPaid = await withBrowser(async () => {
+          await seller.page.bringToFront().catch(() => undefined);
+          return orderShowsPaid(seller.page, env.pubkyAppBaseUrl, title, orderLimit);
+        });
         if (!sellerPaid) {
-          const excerpt = await ordersExcerpt(sellerAgain.page);
+          const excerpt = await withBrowser(() => ordersExcerpt(seller.page));
           const reason = `Seller orders did not show ${title} as paid. Page said: ${excerpt}`;
           markPaykitFailure('seller sees paid', reason);
           throw new Error(reason);
@@ -310,20 +291,20 @@ describe('Marketplace sell and buy in Bitkit', () => {
         recordPaykitStage('seller sees paid', startedAt, Date.now(), `path=${getPaykitPath()}`);
         return `path=${getPaykitPath()}`;
       }, (how) => how);
-      await sellerAgain.close();
-      cleanup.seller = undefined;
 
       const buyerAgain = await openBuyer(buyerStoragePath);
       cleanup.buyer = buyerAgain;
       await runStep('buyer: order paid', async () => {
-        const buyerPaid = await orderShowsPaid(buyerAgain.page, env.pubkyAppBaseUrl, title, orderLimit);
+        const buyerPaid = await withBrowser(() => orderShowsPaid(buyerAgain.page, env.pubkyAppBaseUrl, title, orderLimit));
         if (!buyerPaid) {
-          const excerpt = await ordersExcerpt(buyerAgain.page);
+          const excerpt = await withBrowser(() => ordersExcerpt(buyerAgain.page));
           throw new Error(`Buyer orders did not show ${title} as paid. Page said: ${excerpt}`);
         }
         return listing.listingPath;
       });
-      await runStep('buyer: delivery text', () => revealDigitalDeliveryText(buyerAgain.page, title, 'Delivered by pubky-e2e.'));
+      await runStep('buyer: delivery text', () =>
+        withBrowser(() => revealDigitalDeliveryText(buyerAgain.page, title, 'Delivered by pubky-e2e.')),
+      );
       await buyerAgain.close();
       cleanup.buyer = undefined;
 

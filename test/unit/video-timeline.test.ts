@@ -57,4 +57,20 @@ describe('video-timeline', () => {
     }, 0);
     assert.equal(totalSeconds, 20);
   });
+
+  it('gives foreground to a nested newer track and resumes the outer track afterwards', () => {
+    const tracks: Anchored[] = [
+      { file: 'seller.webm', startedAtMs: 0, endedAtMs: 30_000, startMs: 0, endMs: 30_000, mediaMs: 30_000, lagMs: 0, stretch: 1, label: 'Seller' },
+      { file: 'buyer.webm', startedAtMs: 8_000, endedAtMs: 20_000, startMs: 8_000, endMs: 20_000, mediaMs: 12_000, lagMs: 0, stretch: 1, label: 'Buyer' },
+    ];
+    const pieces = fillSpan({ kind: 'keep', startMs: 0, endMs: 30_000 }, tracks);
+    assert.deepEqual(
+      pieces.map((piece) => (piece.kind === 'media' ? [piece.caption, piece.start, piece.end] : [piece.kind, piece.duration])),
+      [
+        ['Seller', 0, 8],
+        ['Buyer', 0, 12],
+        ['Seller', 20, 30],
+      ],
+    );
+  });
 });

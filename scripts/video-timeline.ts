@@ -171,31 +171,47 @@ type Piece =
 
 export function fillSpan(span: Span, tracks: Anchored[]): Piece[] {
   if (span.kind === 'card') return [{ kind: 'card', duration: 1, label: span.label }];
-  const pieces: Piece[] = [];
-  let cursor = span.startMs;
   const covering = tracks
     .map((track, input) => ({ track, input }))
-    .filter(({ track }) => track.endMs > span.startMs && track.startMs < span.endMs)
-    .sort((left, right) => left.track.startMs - right.track.startMs);
-  for (const { track, input } of covering) {
-    const from = Math.max(cursor, span.startMs, track.startMs);
-    const to = Math.min(span.endMs, track.endMs);
-    if (from > cursor + 40) pieces.push({ kind: 'blank', duration: (from - cursor) / 1000, wallStartMs: cursor, caption: track.label });
-    if (to > from + 40) {
-      // setpts stretches the file onto [track.startMs, track.endMs] before trim.
-      pieces.push({
-        kind: 'media',
-        input,
-        start: (from - track.startMs) / 1000,
-        end: (to - track.startMs) / 1000,
-        wallStartMs: from,
-        caption: track.label,
-      });
-    }
-    cursor = Math.max(cursor, to);
+    .filter(({ track }) => track.endMs > span.startMs && track.startMs < span.endMs);
+  const points = new Set<number>([span.startMs, span.endMs]);
+  for (const { track } of covering) {
+    if (track.startMs > span.startMs && track.startMs < span.endMs) points.add(track.startMs);
+    if (track.endMs > span.startMs && track.endMs < span.endMs) points.add(track.endMs);
   }
-  if (span.endMs > cursor + 40) {
-    pieces.push({ kind: 'blank', duration: (span.endMs - cursor) / 1000, wallStartMs: cursor });
+  const boundaries = [...points].sort((left, right) => left - right);
+  const segments: { from: number; to: number; active?: { track: Anchored; input: number } }[] = [];
+  for (let index = 0; index < boundaries.length - 1; index += 1) {
+    const from = boundaries[index];
+    const to = boundaries[index + 1];
+    if (to <= from) continue;
+    const mid = (from + to) / 2;
+    const active = covering
+      .filter(({ track }) => track.startMs <= mid && track.endMs >= mid)
+      .sort((left, right) => right.track.startMs - left.track.startMs || right.input - left.input)[0];
+    const previous = segments[segments.length - 1];
+    if (previous && previous.active?.input === active?.input) {
+      previous.to = to;
+      continue;
+    }
+    segments.push({ from, to, active });
+  }
+  const pieces: Piece[] = [];
+  for (const { from, to, active } of segments) {
+    if (to - from <= 40) continue;
+    if (!active) {
+      pieces.push({ kind: 'blank', duration: (to - from) / 1000, wallStartMs: from });
+      continue;
+    }
+    // setpts stretches the file onto [track.startMs, track.endMs] before trim.
+    pieces.push({
+      kind: 'media',
+      input: active.input,
+      start: (from - active.track.startMs) / 1000,
+      end: (to - active.track.startMs) / 1000,
+      wallStartMs: from,
+      caption: active.track.label,
+    });
   }
   return pieces;
 }
