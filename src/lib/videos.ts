@@ -22,7 +22,7 @@ export type RecordingTiming = {
   paymentLogExcerpt?: Record<string, string[]>;
   /** Wall clock when stopRecordingScreen was called. The file's last frame is this instant. */
   androidEndedAtMs?: number;
-  /** Wall clock when the first seed entry finished. The combined video opens here. */}
+  /** Wall clock when the first seed entry finished. The combined video opens here. */
   revealAtMs?: number;
   /** Browser recordings in order, each labelled with the profile on screen. */
   browserSegments?: Array<{ file: string; startedAtMs: number; endedAtMs?: number; label: string }>;
