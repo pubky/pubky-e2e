@@ -3,7 +3,7 @@ import path from 'node:path';
 import logger from '@wdio/logger';
 import { elementById, restoreWallet, swipeFullScreen } from '@bitkit/helpers/actions';
 import { clearBitkitLogcat, readBitkitLogcat, scrubBitkitLog } from './bitkit-log';
-import { withRecordingRedaction } from '../lib/videos';
+import { markRedaction, noteVideoReveal } from '../lib/videos';
 
 /** Buttons that close a sheet covering the restored home. One click, then re-check. */
 const SHEET_CLICKS = [
@@ -179,31 +179,64 @@ export function saveBitkitSetupLogcat(): void {
   saveRestoreNote('setup-timeout', []);
 }
 
-/**
- * Restores the seller (or, later, buyer) wallet. Command logs are silenced for the
- * restore so the mnemonic is not written to the runner log. The recording keeps
- * those frames, and a later pass blacks them out.
- */
-export async function restoreWalletFromSeed(seed: string): Promise<void> {
-  await withRecordingRedaction('android', async () => {
-    logger.setLevel('webdriver', 'silent');
-    logger.setMaskingPatterns(seed);
-    clearBitkitLogcat();
-    try {
-      await restoreWallet(seed, { reinstall: true });
-    } catch (error) {
-      const revealed = await revealWalletHome();
-      const visible = await visibleControls();
-      saveRestoreNote(revealed ? 'restore-recovered' : 'restore-timeout', visible);
-      if (revealed) {
-        console.log('Bitkit home was behind a sheet. Continuing.');
-        return;
-      }
-      throw error;
-    } finally {
-      logger.setLevel('webdriver', 'info');
+const activeWalletPath = path.resolve('artifacts', 'active-wallet.txt');
+
+export function noteActiveWallet(role: string): void {
+  fs.mkdirSync(path.dirname(activeWalletPath), { recursive: true });
+  fs.writeFileSync(activeWalletPath, `${role}\n`);
+}
+
+export function activeWallet(): string | undefined {
+  try {
+    const role = fs.readFileSync(activeWalletPath, 'utf8').trim();
+    return role || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The vendored restore calls this only while seed words are on screen. */
+function armSeedRedaction(): void {
+  let openedAt: number | undefined;
+  (globalThis as { __pubkySeedRedaction?: (phase: 'start' | 'end') => void }).__pubkySeedRedaction = (phase) => {
+    if (phase === 'start') {
+      openedAt = Date.now() - 250;
+      return;
     }
+    if (openedAt === undefined) return;
+    const start = openedAt;
+    openedAt = undefined;
+    markRedaction('android', start, Date.now() + 400, 'seed entry removed');
+    noteVideoReveal(Date.now());
+  };
+}
+
+/**
+ * Restores a named wallet. Command logs are silenced so the mnemonic is not written
+ * to the runner log. Only the seed-entry frames are marked for removal.
+ * A wallet that is already loaded is left as it is.
+ */
+export async function restoreWalletFromSeed(seed: string, role = 'wallet'): Promise<void> {
+  if (activeWallet() === role) {
+    console.log(`Bitkit already has the ${role} wallet loaded. Skipping restore.`);
+    return;
+  }
+  armSeedRedaction();
+  logger.setLevel('webdriver', 'silent');
+  logger.setMaskingPatterns(seed);
+  clearBitkitLogcat();
+  try {
+    await restoreWallet(seed, { reinstall: true });
+  } catch (error) {
+    const revealed = await revealWalletHome();
     const visible = await visibleControls();
-    saveRestoreNote('restore-ok', visible);
-  });
+    saveRestoreNote(revealed ? 'restore-recovered' : 'restore-timeout', visible);
+    if (!revealed) throw error;
+    console.log('Bitkit home was behind a sheet. Continuing.');
+  } finally {
+    logger.setLevel('webdriver', 'info');
+  }
+  noteActiveWallet(role);
+  const visible = await visibleControls();
+  saveRestoreNote('restore-ok', visible);
 }

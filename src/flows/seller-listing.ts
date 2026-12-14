@@ -1,6 +1,6 @@
 import type { BrowserContext, Page } from 'playwright-core';
 import { authorisePubkyLink, dismissPubkySheet, noteWebReachedSignedIn } from '../device/bitkit-auth';
-import { requireJ3Env, type J2Env } from '../lib/env';
+import { requireSellerEnv, type SignupEnv } from '../lib/env';
 import { keepAppiumAlive } from '../lib/session';
 import type { StagingBrowser } from '../web/browser';
 import { startSignUp } from '../web/pages/landing';
@@ -41,7 +41,7 @@ async function signedIn(page: Page): Promise<boolean> {
   return false;
 }
 
-async function signUpPubkyWithSms(page: Page, env: J2Env, profileName: string, logPrefix: string): Promise<void> {
+async function signUpPubkyWithSms(page: Page, env: SignupEnv, profileName: string, logPrefix: string): Promise<void> {
   console.log(`${logPrefix}: this identity is not registered, signing up with SMS`);
   await startSignUp(page, env.pubkyAppBaseUrl);
   await submitSmsCode(page, env.smsNumber, env.smsCode);
@@ -56,7 +56,7 @@ async function signUpPubkyWithSms(page: Page, env: J2Env, profileName: string, l
 
 /** Signs the open Bitkit wallet into staging, creating the account with SMS when it is new. */
 export async function signInPubkyWithBitkit(page: Page, profileName: string, logPrefix: string): Promise<void> {
-  const env = requireJ3Env();
+  const env = requireSellerEnv();
   let stopKeepAlive: (() => void) | undefined;
   let registered = false;
   try {
@@ -103,7 +103,7 @@ export async function signInSellerAndPublish(
   title: string,
   logPrefix: string,
 ): Promise<PublishedListing> {
-  const env = requireJ3Env();
+  const env = requireSellerEnv();
   await signInPubkyWithBitkit(web.page, title, logPrefix);
 
   console.log(`${logPrefix}: enable Bitkit receiving in the shop`);
@@ -148,8 +148,8 @@ export async function assertPublicListing(web: StagingBrowser, listingUrl: strin
     guest = await web.browser.newContext({
       viewport: { width: 1280, height: 900 },
       httpCredentials: {
-        username: requireJ3Env().basicAuthUser,
-        password: requireJ3Env().basicAuthPass,
+        username: requireSellerEnv().basicAuthUser,
+        password: requireSellerEnv().basicAuthPass,
       },
     });
     const page = await guest.newPage();

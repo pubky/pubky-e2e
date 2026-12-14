@@ -16,7 +16,11 @@ export const config: WebdriverIO.Config = {
   runner: 'local',
   tsConfigPath: './tsconfig.wdio.json',
   port: appiumPort,
-  specs: [['./test/specs/**/*.e2e.ts']],
+  specs: [[
+    './test/specs/signup-sms-bitkit.e2e.ts',
+    './test/specs/seller-listing-bitkit.e2e.ts',
+    './test/specs/marketplace-sell-buy-bitkit.e2e.ts',
+  ].filter((spec) => fs.existsSync(path.join(__dirname, spec)))],
   exclude: [],
   maxInstances: 1,
   capabilities: [

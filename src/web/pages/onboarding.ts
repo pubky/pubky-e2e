@@ -6,7 +6,7 @@ import { readCopiedText } from '../browser';
 const SIGNUP_GRANT = /^pubkyauth:\/\/signup_grant\?/;
 
 export async function submitSmsCode(page: Page, phoneNumber: string, code: string): Promise<void> {
-  await withRecordingRedaction('browser', () => fillSmsCode(page, phoneNumber, code));
+  await withRecordingRedaction('browser', () => fillSmsCode(page, phoneNumber, code), 'SMS code removed');
 }
 
 async function fillSmsCode(page: Page, phoneNumber: string, code: string): Promise<void> {

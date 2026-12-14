@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
-import { noteBrowserRecordingStart } from '../lib/videos';
+import { noteBrowserRecordingEnd, noteBrowserRecordingStart } from '../lib/videos';
 
 /**
  * Records navigator.clipboard.writeText into window.__copied, then still calls the
@@ -40,8 +40,10 @@ export async function launchStagingBrowser(options: {
   baseUrl: string;
   username: string;
   password: string;
-  /** When set, the context records a 1280x720 video flushed to this file on close. */
+  /** When set, the context records a 960x540 video flushed to this file on close. */
   recordVideoTo?: { directory: string; browserFile: string };
+  /** Reopens a signed-in seller session without asking Bitkit again. */
+  storageState?: string;
 }): Promise<StagingBrowser> {
   const browser = await chromium.launch({ headless: process.env.HEADED !== '1' });
   const origin = new URL(options.baseUrl).origin;
@@ -56,18 +58,17 @@ export async function launchStagingBrowser(options: {
       password: options.password,
     },
     permissions: ['clipboard-read', 'clipboard-write'],
+    ...(options.storageState ? { storageState: options.storageState } : {}),
     ...(videoScratch
-      ? { recordVideo: { dir: videoScratch, size: { width: 1280, height: 720 } } }
+      ? { recordVideo: { dir: videoScratch, size: { width: 960, height: 540 } } }
       : {}),
   });
   if (options.recordVideoTo) noteBrowserRecordingStart(Date.now());
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
-  await context.tracing.start({ screenshots: true, snapshots: true });
   await context.addInitScript(clipboardInitScript);
   const page = await context.newPage();
   page.setDefaultTimeout(30_000);
 
-  let traceSaved = false;
   let closed = false;
   return {
     browser,
@@ -78,15 +79,11 @@ export async function launchStagingBrowser(options: {
       await page.screenshot({ path: path.join(directory, 'page.png'), fullPage: true }).catch((error: unknown) => {
         console.warn(`Web screenshot skipped: ${error instanceof Error ? error.message : 'unknown error'}`);
       });
-      if (traceSaved) return;
-      traceSaved = true;
-      await context.tracing.stop({ path: path.join(directory, 'trace.zip') }).catch((error: unknown) => {
-        console.warn(`Web trace skipped: ${error instanceof Error ? error.message : 'unknown error'}`);
-      });
     },
     close: async () => {
       if (closed) return;
       closed = true;
+      if (options.recordVideoTo) noteBrowserRecordingEnd();
       const recording = page.video();
       const target = options.recordVideoTo
         ? path.join(options.recordVideoTo.directory, options.recordVideoTo.browserFile)

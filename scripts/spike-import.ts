@@ -3,7 +3,7 @@
  * and that playwright-core can launch in the same process and record a clipboard write.
  *
  * reinstallApp() and completeOnboarding() are not called here: that needs an emulator,
- * the regtest APK, and Appium. The J2 spec calls them.
+ * the regtest APK, and Appium. The signup spec calls them.
  */
 import { completeOnboarding, enterAddressViaScanPrompt, getSeed } from '@bitkit/helpers/actions';
 import { readPubkyFromProfileCopy } from '@bitkit/helpers/profile';

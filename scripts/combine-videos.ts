@@ -1,28 +1,77 @@
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import {
+  anchorSource,
+  findFont,
+  mergeCuts,
+  outputTimeMs,
+  probeDurationMs,
+  renderTimeline,
+  sideWidth,
+  timelineOrigin,
+  timelineSpans,
+  type Anchored,
+  type WallCut,
+} from './video-timeline';
 
 /**
- * Builds artifacts/videos/<spec>/combined.mp4 from the browser and Android recordings.
- * A missing or empty input, or an ffmpeg failure, is a warning. The process still exits 0
- * so a recording problem does not fail a test job that already finished.
+ * Builds one side-by-side mp4 whose halves share a wall clock.
+ * Seed entry and the SMS code are cut from both halves together.
  */
 
-const FONT_CANDIDATES = [
-  '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
-  '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
-  '/usr/share/fonts/truetype/freefont/FreeSans.ttf',
-];
+type Segment = { file: string; startedAtMs: number; endedAtMs?: number; label?: string };
 
 type Timing = {
   browserStartedAtMs?: number;
   androidStartedAtMs?: number;
+  androidEndedAtMs?: number;
   browser?: string;
   android?: string;
+  revealAtMs?: number;
+  browserSegments?: Segment[];
+  syncMarkers?: Array<{ name: string; atMs: number }>;
 };
+
+type LedgerLine = { file?: unknown; startMs?: unknown; endMs?: unknown; label?: unknown };
 
 function warn(message: string): void {
   console.warn(message);
+}
+
+function readJson(file: string): unknown {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return undefined;
+  }
+}
+
+function readTiming(file: string): Timing | undefined {
+  const parsed = readJson(file);
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  return parsed as Timing;
+}
+
+function readCuts(directory: string): WallCut[] | 'malformed' {
+  const ledger = path.join(directory, 'redactions.ndjson');
+  if (!fs.existsSync(ledger)) return [];
+  const cuts: WallCut[] = [];
+  for (const line of fs.readFileSync(ledger, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    let parsed: LedgerLine;
+    try {
+      parsed = JSON.parse(line) as LedgerLine;
+    } catch {
+      return 'malformed';
+    }
+    const startMs = typeof parsed.startMs === 'number' ? parsed.startMs : Number.NaN;
+    const endMs = typeof parsed.endMs === 'number' ? parsed.endMs : Number.NaN;
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 'malformed';
+    const label = typeof parsed.label === 'string' && parsed.label.trim() ? parsed.label.trim() : 'removed';
+    cuts.push({ startMs, endMs, label });
+  }
+  return mergeCuts(cuts);
 }
 
 function fileOk(file: string): boolean {
@@ -33,126 +82,152 @@ function fileOk(file: string): boolean {
   }
 }
 
-function findFont(): string | undefined {
-  return FONT_CANDIDATES.find((candidate) => fs.existsSync(candidate));
+function anchorFile(source: Segment, fallbackEnd?: number): Anchored | undefined {
+  const mediaMs = probeDurationMs(source.file);
+  if (mediaMs === undefined) return undefined;
+  return anchorSource({ ...source, endedAtMs: source.endedAtMs ?? fallbackEnd }, mediaMs);
 }
 
-function ffmpegText(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/'/g, "\\'");
-}
-
-function readTiming(file: string): Timing | undefined {
-  try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!parsed || typeof parsed !== 'object') return undefined;
-    return parsed as Timing;
-  } catch (error) {
-    warn(`Could not read ${file}: ${error instanceof Error ? error.message : 'unknown error'}`);
-    return undefined;
-  }
-}
-
-function scaleChain(padSeconds: number, label: string | undefined, font: string | undefined): string {
-  const pad = padSeconds > 0.001 ? `tpad=start_duration=${padSeconds.toFixed(3)}:start_mode=clone,` : '';
-  const caption =
-    label && font
-      ? `,drawtext=fontfile='${ffmpegText(font)}':text='${ffmpegText(label)}':x=16:y=16:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.45:boxborderw=8`
-      : '';
-  return `${pad}scale=-2:720,setsar=1${caption}`;
-}
-
-function runFfmpeg(browserFile: string, androidFile: string, output: string, filter: string): boolean {
+function hstack(left: string, right: string, output: string, font: string | undefined): boolean {
+  const label = (text: string, input: string, out: string): string => {
+    if (!font) return `[${input}]null[${out}]`;
+    return `[${input}]drawtext=fontfile='${font.replace(/:/g, '\\:')}':text='${text}':x=16:y=16:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.45:boxborderw=8[${out}]`;
+  };
+  const filter = `${label('pubky-app (Chromium)', '0:v', 'left')};${label('Bitkit (Android)', '1:v', 'right')};[left][right]hstack=inputs=2[v]`;
   const result = spawnSync(
     'ffmpeg',
-    [
-      '-y',
-      '-i',
-      browserFile,
-      '-i',
-      androidFile,
-      '-filter_complex',
-      filter,
-      '-map',
-      '[v]',
-      '-an',
-      '-c:v',
-      'libx264',
-      '-pix_fmt',
-      'yuv420p',
-      '-movflags',
-      '+faststart',
-      output,
-    ],
+    ['-y', '-i', left, '-i', right, '-filter_complex', filter, '-map', '[v]', '-an', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', output],
     { encoding: 'utf8' },
   );
-  if (result.error) {
-    warn(`ffmpeg could not be started: ${result.error.message}`);
-    return false;
-  }
   if (result.status !== 0) {
-    const detail = (result.stderr || result.stdout || '').trim().split('\n').slice(-8).join(' ');
-    warn(`ffmpeg exited ${result.status ?? 'unknown'} for ${output}. ${detail}`);
+    warn(`ffmpeg could not stack ${path.basename(output)}. ${(result.stderr || '').trim().split('\n').slice(-4).join(' ')}`);
     return false;
   }
   return fileOk(output);
 }
 
-function logDuration(file: string): void {
-  const probe = spawnSync(
-    'ffprobe',
-    ['-v', 'error', '-show_entries', 'format=duration,size', '-of', 'default=noprint_wrappers=1', file],
-    { encoding: 'utf8' },
-  );
-  if (probe.status === 0 && probe.stdout.trim()) {
-    console.log(`${path.basename(file)}: ${probe.stdout.trim().replace(/\n/g, ', ')}`);
+function removeRawRecordings(directory: string): void {
+  if (!fs.existsSync(directory)) return;
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const isRawFile =
+      entry.isFile() && (/^android-.*\.mp4$/.test(entry.name) || /^browser-.*\.webm$/.test(entry.name));
+    const isScratch = entry.isDirectory() && entry.name.startsWith('.scratch-');
+    if (isRawFile || isScratch) {
+      fs.rmSync(path.join(directory, entry.name), { recursive: true, force: true });
+    }
   }
 }
 
 function combineSpec(directory: string): void {
-  const timingFile = path.join(directory, 'timing.json');
-  if (!fs.existsSync(timingFile)) {
-    warn(`No timing.json in ${directory}. Skipping combination.`);
-    return;
-  }
-  const timing = readTiming(timingFile);
-  if (!timing?.browser || !timing.android) {
-    warn(`timing.json in ${directory} does not name both recordings. Skipping combination.`);
-    return;
-  }
-  if (typeof timing.browserStartedAtMs !== 'number' || typeof timing.androidStartedAtMs !== 'number') {
-    warn(`timing.json in ${directory} is missing a start time. Skipping combination.`);
-    return;
-  }
+  try {
+    const timing = readTiming(path.join(directory, 'timing.json'));
+    if (!timing) return;
+    const cuts = readCuts(directory);
+    if (cuts === 'malformed') {
+      throw new Error(`${path.basename(directory)}: a redaction window was malformed, so the recordings were not published.`);
+    }
+    const androidPath = timing.android ? path.join(directory, timing.android) : '';
+    const android =
+      androidPath && typeof timing.androidStartedAtMs === 'number'
+        ? anchorFile({
+          file: androidPath,
+          startedAtMs: timing.androidStartedAtMs,
+          endedAtMs: timing.androidEndedAtMs,
+          label: 'Bitkit',
+        })
+        : undefined;
+    const hasAndroid = Boolean(android && fileOk(androidPath));
+    if (hasAndroid && android && android.lagMs > 1000) {
+      console.log(
+        `${path.basename(directory)}: Android's first frame is ${(android.lagMs / 1000).toFixed(1)}s after the start call. The track is anchored to when recording stopped.`,
+      );
+    }
+    const segments = (timing.browserSegments ?? []).filter((segment) => segment.file);
+    const browserSources = segments.length > 0
+      ? segments
+      : timing.browser && typeof timing.browserStartedAtMs === 'number'
+        ? [{ file: timing.browser, startedAtMs: timing.browserStartedAtMs, label: 'Browser' }]
+        : [];
+    const browsers = browserSources.flatMap((segment) => {
+      const anchored = anchorFile({
+        file: path.join(directory, segment.file),
+        startedAtMs: segment.startedAtMs,
+        endedAtMs: segment.endedAtMs,
+        label: segment.label,
+      });
+      return anchored && fileOk(anchored.file) ? [anchored] : [];
+    });
+    const font = findFont();
+    const height = 720;
+    const androidOut = path.join(directory, 'timeline-android.mp4');
+    const browserOut = path.join(directory, 'timeline-browser.mp4');
 
-  const browserFile = path.join(directory, timing.browser);
-  const androidFile = path.join(directory, timing.android);
-  if (!fileOk(browserFile) || !fileOk(androidFile)) {
-    warn(`A recording in ${directory} is missing or empty. Skipping combination.`);
-    return;
+    if (!hasAndroid && browsers.length === 0) {
+      warn(`${path.basename(directory)} has no recordings to combine.`);
+      return;
+    }
+    if (!hasAndroid || !android) {
+      warn(`${path.basename(directory)} has no Android recording to combine. Rendering redacted browser track only.`);
+      const originMs = timelineOrigin(browsers[0].startMs, timing.revealAtMs, cuts);
+      const endMs = Math.max(...browsers.map((browser) => browser.endMs));
+      const spans = timelineSpans(originMs, endMs, cuts);
+      const browserWidth = sideWidth(browsers[0].file, height);
+      renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, font });
+      return;
+    }
+    if (browsers.length === 0) {
+      warn(`${path.basename(directory)} has no browser recording to combine. Rendering redacted Android track only.`);
+      const originMs = timelineOrigin(android.startMs, timing.revealAtMs, cuts);
+      const spans = timelineSpans(originMs, android.endMs, cuts);
+      const androidWidth = sideWidth(android.file, height);
+      renderTimeline({ inputs: [android], spans, output: androidOut, width: androidWidth, height, font });
+      return;
+    }
+    const originMs = timelineOrigin(android.startMs, timing.revealAtMs, cuts);
+    const endMs = Math.max(android.endMs, ...browsers.map((browser) => browser.endMs));
+    const spans = timelineSpans(originMs, endMs, cuts);
+    const androidWidth = sideWidth(android.file, height);
+    const browserWidth = sideWidth(browsers[0].file, height);
+    const androidOk = renderTimeline({ inputs: [android], spans, output: androidOut, width: androidWidth, height, font });
+    const browserOk = renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, font });
+    if (!androidOk || !browserOk) {
+      throw new Error(`${path.basename(directory)}: the shared timeline could not be rendered, so the recordings were not published.`);
+    }
+    const androidDuration = probeDurationMs(androidOut);
+    const browserDuration = probeDurationMs(browserOut);
+    if (
+      androidDuration === undefined
+      || browserDuration === undefined
+      || Math.abs(androidDuration - browserDuration) > 500
+    ) {
+      throw new Error(
+        `${path.basename(directory)}: the two halves are ${((Math.abs((androidDuration ?? 0) - (browserDuration ?? 0))) / 1000).toFixed(1)}s different in length, so the recordings were not published.`,
+      );
+    }
+    const output = path.join(directory, `${path.basename(directory)}.mp4`);
+    if (!hstack(browserOut, androidOut, output, font)) {
+      throw new Error(`${path.basename(directory)}: the combined video was not written.`);
+    }
+    const markers = (timing.syncMarkers ?? []).map((marker) => ({
+      ...marker,
+      outputMs: outputTimeMs(marker.atMs, originMs, cuts),
+    }));
+    fs.writeFileSync(
+      path.join(directory, 'timeline.json'),
+      `${JSON.stringify({
+        originMs,
+        endMs,
+        height,
+        leftWidth: browserWidth,
+        rightWidth: androidWidth,
+        androidLagMs: android.lagMs,
+        markers,
+      }, null, 2)}\n`,
+    );
+    console.log(`Wrote ${output} (${fs.statSync(output).size} bytes) on a shared wall clock.`);
+  } finally {
+    removeRawRecordings(directory);
   }
-
-  const deltaSeconds = (timing.browserStartedAtMs - timing.androidStartedAtMs) / 1000;
-  const font = findFont();
-  if (!font) warn('No drawtext font found. Combining without labels.');
-
-  const filterFor = (withLabels: boolean): string => {
-    const left = scaleChain(Math.max(deltaSeconds, 0), withLabels ? 'pubky-app (Chromium)' : undefined, font);
-    const right = scaleChain(Math.max(-deltaSeconds, 0), withLabels ? 'Bitkit (Android)' : undefined, font);
-    return `[0:v]${left}[left];[1:v]${right}[right];[left][right]hstack=inputs=2[v]`;
-  };
-
-  const output = path.join(directory, 'combined.mp4');
-  let wrote = runFfmpeg(browserFile, androidFile, output, filterFor(Boolean(font)));
-  if (!wrote && font) {
-    warn(`Labels failed for ${directory}. Retrying without them.`);
-    wrote = runFfmpeg(browserFile, androidFile, output, filterFor(false));
-  }
-  if (!wrote) {
-    warn(`combined.mp4 was not written for ${directory}.`);
-    return;
-  }
-  console.log(`Wrote ${output} (${fs.statSync(output).size} bytes).`);
-  logDuration(output);
 }
 
 function main(): void {
@@ -161,27 +236,35 @@ function main(): void {
     warn(`No video directory at ${root}. Skipping combination.`);
     return;
   }
-  const specs = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
-  if (specs.length === 0) {
-    warn(`No spec folders under ${root}. Skipping combination.`);
-    return;
-  }
-  const ffmpeg = spawnSync('ffmpeg', ['-version'], { encoding: 'utf8' });
-  if (ffmpeg.error || ffmpeg.status !== 0) {
+  if (!runOk('ffmpeg')) {
     warn('ffmpeg is not available. Skipping combination.');
     return;
   }
-  for (const spec of specs) {
+  const failures: string[] = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
     try {
-      combineSpec(path.join(root, spec.name));
+      combineSpec(path.join(root, entry.name));
     } catch (error) {
-      warn(`Combination failed for ${spec.name}: ${error instanceof Error ? error.message : 'unknown error'}`);
+      const message = error instanceof Error ? error.message : 'unknown error';
+      warn(message);
+      failures.push(message);
+      fs.rmSync(path.join(root, entry.name), { recursive: true, force: true });
     }
   }
+  if (failures.length > 0) {
+    throw new Error(failures.join('\n'));
+  }
+}
+
+function runOk(command: string): boolean {
+  const result = spawnSync(command, ['-version'], { encoding: 'utf8' });
+  return result.status === 0 && !result.error;
 }
 
 try {
   main();
 } catch (error) {
-  warn(`Video combination stopped: ${error instanceof Error ? error.message : 'unknown error'}`);
+  console.error(error instanceof Error ? error.message : 'Video combination failed.');
+  process.exit(1);
 }

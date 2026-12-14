@@ -61,19 +61,45 @@ if (!fs.existsSync(file)) {
   process.exit(0);
 }
 
-const source = fs.readFileSync(file, 'utf8');
+const seedOriginal = `  // Seed
+  if (driver.isIOS) {`;
+const seedPatched = `  // Seed words stay on screen until the restore screen closes. Only that span is cut from the video.
+  const seedRedaction = (globalThis as { __pubkySeedRedaction?: (phase: 'start' | 'end') => void }).__pubkySeedRedaction;
+  seedRedaction?.('start');
+  try {
+  if (driver.isIOS) {`;
+
+const seedEndOriginal = `  await restoreBtn.click();
+  await waitForSetupWalletScreenFinish();`;
+const seedEndPatched = `  await restoreBtn.click();
+  await browser.waitUntil(async () => !(await isTestIdDisplayed('Word-0')), { timeout: 20_000, interval: 200 }).catch(() => undefined);
+  } finally {
+    seedRedaction?.('end');
+  }
+  await waitForSetupWalletScreenFinish();`;
+
+let source = fs.readFileSync(file, 'utf8');
 if (source.includes('Received Bitcoin sheet during restore. Amount')) {
-  console.log('Bitkit restore patch already applied.');
-  process.exit(0);
-}
-if (source.includes(previous)) {
-  fs.writeFileSync(file, source.replace(previous, patched));
-  console.log('Bitkit restore patch updated.');
-  process.exit(0);
-}
-if (!source.includes(original)) {
+  console.log('Bitkit restore sheet patch already applied.');
+} else if (source.includes(previous)) {
+  source = source.replace(previous, patched);
+  console.log('Bitkit restore sheet patch updated.');
+} else if (source.includes(original)) {
+  source = source.replace(original, patched);
+  console.log('Bitkit restore sheet patch applied.');
+} else {
   console.error('Bitkit restore patch could not find the home wait.');
   process.exit(1);
 }
-fs.writeFileSync(file, source.replace(original, patched));
-console.log('Bitkit restore patch applied.');
+
+if (source.includes('__pubkySeedRedaction')) {
+  console.log('Bitkit seed redaction patch already applied.');
+} else if (source.includes(seedOriginal) && source.includes(seedEndOriginal)) {
+  source = source.replace(seedOriginal, seedPatched).replace(seedEndOriginal, seedEndPatched);
+  console.log('Bitkit seed redaction patch applied.');
+} else {
+  console.error('Bitkit seed redaction patch could not find the seed entry.');
+  process.exit(1);
+}
+
+fs.writeFileSync(file, source);

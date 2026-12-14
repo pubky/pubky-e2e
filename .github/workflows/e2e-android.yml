@@ -10,7 +10,7 @@ on:
       grep:
         description: "Mocha grep"
         required: false
-        default: "@j[23]"
+        default: "Bitkit"
         type: string
   pull_request:
     paths:
@@ -18,6 +18,7 @@ on:
       - test/**
       - scripts/**
       - wdio.android.conf.ts
+      - eslint.config.mjs
       - tsconfig.json
       - tsconfig.wdio.json
       - package.json
@@ -28,15 +29,41 @@ on:
 permissions:
   contents: read
 
-# One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
-# Stability sample 3.
-# Third J2 and J3 pass.
-concurrency:
-  group: e2e-android-bitkit-seeds
-  cancel-in-progress: false
-
 jobs:
+  checks:
+    name: Lint & typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Fetch Bitkit E2E helpers
+        run: bash scripts/fetch-bitkit-e2e.sh
+
+      - name: Typecheck WDIO specs
+        run: npx tsc --noEmit -p tsconfig.wdio.json
+
   e2e-android:
+    # One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
+    concurrency:
+      group: e2e-android-bitkit-seeds
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
@@ -60,7 +87,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check J2 secrets
+      - name: Check signup secrets
         run: |
           set -euo pipefail
           missing=()
@@ -74,7 +101,7 @@ jobs:
             echo "No secret values are printed." >&2
             exit 1
           fi
-          echo "J2 secrets are set. Values are not printed."
+          echo "Signup secrets are set. Values are not printed."
 
       - name: Download Bitkit APK
         run: bash scripts/fetch-bitkit-apk.sh
@@ -156,6 +183,10 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y fonts-dejavu-core
           fi
+          if ! command -v tesseract >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y tesseract-ocr
+          fi
           ffmpeg -version | head -n 1
 
       - name: Proton egress
@@ -177,9 +208,8 @@ jobs:
           disable-animations: false
           script: echo "Generated AVD snapshot for caching."
 
-      - name: Run J2
-        id: j2
-        continue-on-error: true
+      - name: Run Android tests
+        id: android_e2e
         timeout-minutes: 60
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -196,41 +226,14 @@ jobs:
             npx tsx scripts/mine-regtest-blocks.ts 2
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
-          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[23]' }}
+          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
 
-      - name: Rerun J2 once
-        id: j2_retry
-        if: steps.j2.outcome == 'failure'
-        timeout-minutes: 60
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          profile: pixel_6
-          api-level: 33
-          arch: x86_64
-          avd-name: Pixel_6
-          force-avd-creation: false
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
-          script: |
-            set -euo pipefail
-            bash scripts/verify-emulator-egress.sh
-            bash scripts/hide-android-navigation.sh
-            npx tsx scripts/mine-regtest-blocks.ts 2
-            npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
-        env:
-          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || '@j[23]' }}
-
-      - name: Summarise attempts
+      - name: Summarise suite
         if: always()
         run: |
           {
-            echo "## Suite attempts"
-            echo "First attempt: ${{ steps.j2.outcome }}"
-            if [ "${{ steps.j2.outcome }}" = "success" ]; then
-              echo "Rerun: not needed"
-            else
-              echo "Rerun: ${{ steps.j2_retry.outcome }}"
-              echo "One rerun is allowed so a single emulator hiccup is visible. There is no third attempt."
-            fi
+            echo "## Suite result"
+            echo "Android E2E: ${{ steps.android_e2e.outcome }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stop Proton egress
@@ -244,6 +247,14 @@ jobs:
       - name: Combine screen recordings
         if: always()
         run: npm run videos:combine
+
+      - name: Require combined videos
+        if: always()
+        run: npm run videos:check
+
+      - name: Check the two halves share a wall clock
+        if: always()
+        run: npm run videos:align
 
       - name: Report slow pubky auth
         if: always()
@@ -259,25 +270,83 @@ jobs:
           if-no-files-found: ignore
           retention-days: 5
 
-      - name: Upload videos
+      - name: Upload signup video
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-videos-${{ github.run_attempt }}
-          path: |
-            artifacts/videos/**/*.mp4
-            artifacts/videos/**/*.webm
-          if-no-files-found: warn
+          name: video-signup-sms-bitkit
+          path: artifacts/videos/signup-sms-bitkit/signup-sms-bitkit.mp4
+          if-no-files-found: ignore
           retention-days: 5
 
-      - name: Upload failure artefacts
+      - name: Upload seller listing video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-seller-listing-bitkit
+          path: artifacts/videos/seller-listing-bitkit/seller-listing-bitkit.mp4
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload marketplace video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-marketplace-sell-buy-bitkit
+          path: artifacts/videos/marketplace-sell-buy-bitkit/marketplace-sell-buy-bitkit.mp4
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload signup debug
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-android-artefacts
+          name: debug-signup-sms-bitkit
           path: |
-            artifacts/**
-            !artifacts/**/*.mp4
-            !artifacts/**/*.webm
+            artifacts/videos/signup-sms-bitkit/**
+            !artifacts/videos/signup-sms-bitkit/signup-sms-bitkit.mp4
+            !artifacts/videos/signup-sms-bitkit/android-*.mp4
+            !artifacts/videos/signup-sms-bitkit/browser-*.webm
+            !artifacts/videos/signup-sms-bitkit/.scratch-*
+            artifacts/web/**
+            artifacts/paykit/**
+            artifacts/restore/**
+            artifacts/device/**
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload seller listing debug
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-seller-listing-bitkit
+          path: |
+            artifacts/videos/seller-listing-bitkit/**
+            !artifacts/videos/seller-listing-bitkit/seller-listing-bitkit.mp4
+            !artifacts/videos/seller-listing-bitkit/android-*.mp4
+            !artifacts/videos/seller-listing-bitkit/browser-*.webm
+            !artifacts/videos/seller-listing-bitkit/.scratch-*
+            artifacts/web/**
+            artifacts/paykit/**
+            artifacts/restore/**
+            artifacts/device/**
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload marketplace debug
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-marketplace-sell-buy-bitkit
+          path: |
+            artifacts/videos/marketplace-sell-buy-bitkit/**
+            !artifacts/videos/marketplace-sell-buy-bitkit/marketplace-sell-buy-bitkit.mp4
+            !artifacts/videos/marketplace-sell-buy-bitkit/android-*.mp4
+            !artifacts/videos/marketplace-sell-buy-bitkit/browser-*.webm
+            !artifacts/videos/marketplace-sell-buy-bitkit/.scratch-*
+            artifacts/web/**
+            artifacts/paykit/**
+            artifacts/restore/**
+            artifacts/device/**
           if-no-files-found: ignore
           retention-days: 5

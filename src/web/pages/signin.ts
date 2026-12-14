@@ -1,4 +1,5 @@
 import type { Page } from 'playwright-core';
+import { noteSyncMarker } from '../../lib/videos';
 import { clickHydrated } from '../hydrate';
 import { copyPubkyAuthLink } from './auth-link';
 
@@ -11,6 +12,7 @@ export async function openSignIn(page: Page, baseUrl: string): Promise<void> {
 
 export async function copySignInGrant(page: Page): Promise<string> {
   const link = await copyPubkyAuthLink(page);
+  noteSyncMarker('auth-link-copied');
   if (!link.startsWith('pubkyauth://signin')) {
     throw new Error('Sign-in did not copy a signin pubkyauth URL.');
   }
