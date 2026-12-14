@@ -12,7 +12,15 @@ export function scrubBitkitLog(text: string): string {
   return redact(text)
     .replace(/pubkyauth:\/\/\S+/gi, '[REDACTED:pubkyauth]')
     .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
-    .replace(/\bBasic\s+\S+/gi, 'Basic [REDACTED]');
+    .replace(/\bBasic\s+\S+/gi, 'Basic [REDACTED]')
+    .replace(/\b[A-Za-z0-9+/=]{40,}\b/g, '[REDACTED:TOKEN]');
+}
+
+function scrubLogLinesForDisk(text: string): string {
+  return scrubBitkitLog(text)
+    .split('\n')
+    .filter((line) => !/privatekey|presharedkey|mnemonic|seed phrase/i.test(line))
+    .join('\n');
 }
 
 function safeExcerptLine(line: string): string | undefined {
@@ -79,7 +87,7 @@ export function clearBitkitLogcat(): void {
  * The excerpt is redacted and limited to relay and Paykit timing lines.
  */
 export function saveAuthWindowLogcat(journey: string): string[] {
-  const scrubbed = scrubBitkitLog(readBitkitLogcat());
+  const scrubbed = scrubLogLinesForDisk(readBitkitLogcat());
   const directory = path.resolve('artifacts', 'device');
   fs.mkdirSync(directory, { recursive: true });
   const slug = journey.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'auth';

@@ -160,7 +160,7 @@ jobs:
         run: ./gradlew :app:assembleDevDebug
 
       - name: Publish the APK
-        if: steps.plan.outputs.build == 'true'
+        if: steps.plan.outputs.build == 'true' && github.event_name != 'pull_request'
         env:
           BITKIT_TAG: ${{ steps.plan.outputs.bitkit_tag }}
           BITKIT_SHA: ${{ steps.plan.outputs.bitkit_sha }}
