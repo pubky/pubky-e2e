@@ -22,11 +22,12 @@ import { dismissFromSource, revealWalletHome } from './bitkit-wallet';
 const POLL_INTERVAL_MS = 2_000;
 
 /**
- * Bitkit shows PaymentRequestsBell as soon as a Paykit request is pending, and does not
- * reopen SendConfirmation automatically while a request stays pending behind the bell.
- * Give the automatic confirmation sheet a brief grace window before falling back to the bell.
+ * Bitkit shows PaymentRequestsBell as soon as a Paykit request is pending, while its
+ * initial presentIncomingPaymentRequestOrStop() runs PKARR/Noise resolution and LDK fee
+ * calculation (~10-15s on CI). Tapping PaymentRequestPay while isPresentingPaymentRequest
+ * is still true collides with it in AppViewModel, so give it 25s before falling back.
  */
-const LIST_AFTER_BELL_MS = 10_000;
+const LIST_AFTER_BELL_MS = 25_000;
 
 async function displayed(resourceId: string): Promise<boolean> {
   return elementById(resourceId)

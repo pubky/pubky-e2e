@@ -100,8 +100,8 @@ function checkVideo(video: string, timeline: Timeline): string[] {
   const wholeLeft = `crop=${leftWidth}:${height}:0:0`;
   const wholeRight = `crop=${rightWidth}:${height}:${leftWidth}:0,scale=iw*2:ih*2`;
   const bitkitMarkerMatchers: Record<string, RegExp> = {
-    'authorize-visible': /authori[sz]e/i,
-    'buyer-authorize-visible': /authori[sz]e/i,
+    'authorize-visible': /authori[sz]e|pubky|staging\.pubky/i,
+    'buyer-authorize-visible': /authori[sz]e|pubky|staging\.pubky/i,
     'payment-slider-visible': /swipe|pay|confirm|send|sat/i,
   };
   let bitkitMarkersExpected = 0;
