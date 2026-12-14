@@ -248,10 +248,30 @@ function newestActivityRow(xml: string): { found: boolean; pending: boolean; lab
   return { found: true, pending: /confirms in/i.test(label), label };
 }
 
+/** The wallet home is back at the balance and the activity list, not the widgets below them. */
+async function homeShowsActivityList(): Promise<boolean> {
+  const xml = await screenXml();
+  return xml.includes('resource-id="ActivityShort-0"') && xml.includes('TotalBalance');
+}
+
+/**
+ * Sign-in used to fling the home down to the widgets. A downward swipe brings
+ * the balance and activity list back. It starts below the top edge so it does
+ * not pull to refresh.
+ */
+async function scrollHomeToActivity(deadline: number): Promise<void> {
+  if (await displayed('Close')) await tap('Close');
+  for (let attempt = 0; attempt < 8 && Date.now() < deadline; attempt += 1) {
+    if (await homeShowsActivityList()) return;
+    console.log('buyer: the home is below the activity list. Scrolling back to the top.');
+    await swipeFullScreen('down', { downStartYPercent: 0.3, downEndYPercent: 0.78 });
+    await driver.pause(500);
+  }
+}
+
 /**
  * Looks at the newest activity row for at most a minute, after the web order has already passed.
- * A Paykit payment leaves Bitkit on the home widgets, below the activity list, so the row is
- * often not in the tree until the home is scrolled back up. A missing row warns and does not fail.
+ * The row is ActivityShort-0 on the wallet home. A missing row warns and does not fail.
  */
 export async function notePurchaseActivity(): Promise<string> {
   const origin = checkoutPayClickedAtMs() ?? Date.now();
@@ -259,31 +279,22 @@ export async function notePurchaseActivity(): Promise<string> {
   clearBitkitLogcat();
   const mined = await mineRegtestBlocks(2);
   console.log(`buyer: mined ${mined.count} blocks after the web order passed (HTTP ${mined.status}).`);
-  if (await displayed('Close')) await tap('Close');
-  const deadline = started + ACTIVITY_CHECK_MS;
-  let swipes = 0;
-  while (Date.now() < deadline) {
-    const row = newestActivityRow(await screenXml());
-    if (row.found) {
-      const name = row.pending ? 'buyer: tx still unconfirmed' : 'buyer: tx confirmed';
-      recordPaymentStep(name, origin, started, savePaymentWindowLogcat(name));
-      const detail = row.label ? ` Row said: ${row.label}.` : '';
-      if (row.pending) {
-        warnPurchase(`buyer: the newest activity row still says Confirms in.${detail} The web order already passed.`);
-        return 'still unconfirmed';
-      }
-      console.log(`buyer: the newest activity row does not say Confirms in.${detail}`);
-      return 'confirmed';
+  await scrollHomeToActivity(started + ACTIVITY_CHECK_MS);
+  const row = newestActivityRow(await screenXml());
+  if (row.found) {
+    const name = row.pending ? 'buyer: tx still unconfirmed' : 'buyer: tx confirmed';
+    recordPaymentStep(name, origin, started, savePaymentWindowLogcat(name));
+    const detail = row.label ? ` Row said: ${row.label}.` : '';
+    if (row.pending) {
+      warnPurchase(`buyer: the newest activity row still says Confirms in.${detail} The web order already passed.`);
+      return 'still unconfirmed';
     }
-    if (swipes >= 4) break;
-    await swipeFullScreen('down');
-    swipes += 1;
-    console.log('buyer: the activity list was off screen. Scrolled the home toward it.');
-    await driver.pause(800);
+    console.log(`buyer: the newest activity row does not say Confirms in.${detail}`);
+    return 'confirmed';
   }
   recordPaymentStep('buyer: tx check inconclusive', origin, started, savePaymentWindowLogcat('buyer: tx check inconclusive'));
   warnPurchase(
-    'buyer: no activity row was in view. After payment Bitkit sits on the home widgets, and the activity list stays off screen. The web order already passed.',
+    'buyer: no activity row was in view after scrolling the home back to the top. The web order already passed.',
   );
   return 'not in view';
 }
