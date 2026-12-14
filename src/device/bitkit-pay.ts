@@ -232,52 +232,58 @@ async function screenXml(): Promise<string> {
   }
 }
 
-/** True when an activity row is on screen. Null when the row could not be seen. */
-async function activityStillUnconfirmed(): Promise<boolean | undefined> {
-  if (await displayed('Close')) await tap('Close');
-  let xml = await screenXml();
-  if (!/ActivityShort|ActivitySavings|Confirms in/i.test(xml) && (await displayed('ActivityShowAll'))) {
-    await tap('ActivityShowAll');
-    await driver.pause(1_000);
-    xml = await screenXml();
-  }
-  if (/confirms in/i.test(xml)) return true;
-  if (/ActivityShort|ActivitySavings/i.test(xml)) return false;
-  return undefined;
+const ACTIVITY_CHECK_MS = 60_000;
+
+/** Text on the newest home row. The home often sits on widgets, so older rows are not in the tree. */
+function newestActivityRow(xml: string): { found: boolean; pending: boolean; label: string } {
+  const start = xml.indexOf('resource-id="ActivityShort-0"');
+  if (start < 0) return { found: false, pending: false, label: '' };
+  const rest = xml.slice(start, start + 4000);
+  const next = rest.indexOf('resource-id="ActivityShort-1"');
+  const slice = next > 0 ? rest.slice(0, next) : rest.slice(0, 1800);
+  const texts = [...slice.matchAll(/\btext="([^"]+)"/g)]
+    .map((match) => match[1])
+    .filter((text) => text.trim().length > 0);
+  const label = texts.slice(0, 6).join(' ').replace(/\s+/g, ' ').trim();
+  return { found: true, pending: /confirms in/i.test(label), label };
 }
 
 /**
- * Mines enough blocks for the listing payment to leave the mempool, then checks the activity row.
- * A missing check warns. It does not fail the paid order.
+ * Looks at the newest activity row for at most a minute, after the web order has already passed.
+ * A Paykit payment leaves Bitkit on the home widgets, below the activity list, so the row is
+ * often not in the tree until the home is scrolled back up. A missing row warns and does not fail.
  */
-export async function minePurchaseConfirmations(): Promise<void> {
+export async function notePurchaseActivity(): Promise<string> {
   const origin = checkoutPayClickedAtMs() ?? Date.now();
   const started = Date.now();
   clearBitkitLogcat();
-  const deadline = started + paymentStepTimeoutMs();
   const mined = await mineRegtestBlocks(2);
-  console.log(`buyer: mined ${mined.count} blocks after payment (HTTP ${mined.status}).`);
-  let pending: boolean | undefined;
-  let extraMines = 0;
+  console.log(`buyer: mined ${mined.count} blocks after the web order passed (HTTP ${mined.status}).`);
+  if (await displayed('Close')) await tap('Close');
+  const deadline = started + ACTIVITY_CHECK_MS;
+  let swipes = 0;
   while (Date.now() < deadline) {
-    await driver.pause(4_000);
-    pending = await activityStillUnconfirmed();
-    if (pending === false) {
-      recordPaymentStep('buyer: tx confirmed', origin, started, savePaymentWindowLogcat('buyer: tx confirmed'));
-      console.log('buyer: the activity row no longer says Confirms in.');
-      return;
+    const row = newestActivityRow(await screenXml());
+    if (row.found) {
+      const name = row.pending ? 'buyer: tx still unconfirmed' : 'buyer: tx confirmed';
+      recordPaymentStep(name, origin, started, savePaymentWindowLogcat(name));
+      const detail = row.label ? ` Row said: ${row.label}.` : '';
+      if (row.pending) {
+        warnPurchase(`buyer: the newest activity row still says Confirms in.${detail} The web order already passed.`);
+        return 'still unconfirmed';
+      }
+      console.log(`buyer: the newest activity row does not say Confirms in.${detail}`);
+      return 'confirmed';
     }
-    if (pending === true && extraMines < 2) {
-      extraMines += 1;
-      const again = await mineRegtestBlocks(1);
-      console.log(`buyer: activity still says Confirms in. Mined 1 more block (HTTP ${again.status}).`);
-    }
+    if (swipes >= 4) break;
+    await swipeFullScreen('down');
+    swipes += 1;
+    console.log('buyer: the activity list was off screen. Scrolled the home toward it.');
+    await driver.pause(800);
   }
-  const name = pending === true ? 'buyer: tx still unconfirmed' : 'buyer: tx check inconclusive';
-  recordPaymentStep(name, origin, started, savePaymentWindowLogcat(name));
-  if (pending === true) {
-    warnPurchase('buyer: may still be unconfirmed. The activity row still says Confirms in after the step limit.');
-    return;
-  }
-  warnPurchase('buyer: could not verify the purchase confirmed. No activity row was visible after the step limit.');
+  recordPaymentStep('buyer: tx check inconclusive', origin, started, savePaymentWindowLogcat('buyer: tx check inconclusive'));
+  warnPurchase(
+    'buyer: no activity row was in view. After payment Bitkit sits on the home widgets, and the activity list stays off screen. The web order already passed.',
+  );
+  return 'not in view';
 }

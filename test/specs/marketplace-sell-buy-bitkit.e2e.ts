@@ -4,7 +4,7 @@ import { authorisePubkyLink } from '../../src/device/bitkit-auth';
 import {
   completeBitkitPayment,
   ensureBuyerOnchainBalance,
-  minePurchaseConfirmations,
+  notePurchaseActivity,
 } from '../../src/device/bitkit-pay';
 import { copyActivePubky, describePubky, logPubkyRecord } from '../../src/device/bitkit-pubky';
 import { restoreWalletFromSeed } from '../../src/device/bitkit-wallet';
@@ -17,7 +17,17 @@ import { RUN_ID } from '../../src/lib/run';
 import { keepAppiumAlive } from '../../src/lib/session';
 import { recordingFor, runStep } from '../../src/lib/videos';
 import { launchStagingBrowser, type StagingBrowser } from '../../src/web/browser';
-import { beginBitkitCheckout, ordersExcerpt, orderShowsPaid, revealDigitalDeliveryText } from '../../src/web/pages/checkout';
+import {
+  checkoutSellerConfirmed,
+  clickBuyOnce,
+  keepOnlyThisListing,
+  openCartFromShop,
+  ordersExcerpt,
+  orderShowsPaid,
+  payFromCart,
+  revealDigitalDeliveryText,
+  waitForListingInCart,
+} from '../../src/web/pages/checkout';
 
 const LISTING_SATS = 1_500;
 const BUYER_MINIMUM_SATS = 20_000;
@@ -72,26 +82,17 @@ function watchCheckout(page: Page): () => void {
   };
 }
 
-async function payForListing(page: Page, baseUrl: string, listingPath: string, profileName: string): Promise<void> {
-  const stopTrace = watchCheckout(page);
-  let stopKeepAlive: (() => void) | undefined;
+async function withBrowser<T>(action: () => Promise<T>): Promise<T> {
+  const stop = keepAppiumAlive();
   try {
-    stopKeepAlive = keepAppiumAlive();
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const approval = await beginBitkitCheckout(page, baseUrl, listingPath);
-      if (!approval) break;
-      stopKeepAlive();
-      stopKeepAlive = undefined;
-      await authorisePubkyLink(approval, profileName, { page, journey: 'buyer payment' });
-      stopKeepAlive = keepAppiumAlive();
-    }
-    stopKeepAlive();
-    stopKeepAlive = undefined;
-    await completeBitkitPayment();
+    return await action();
   } finally {
-    stopKeepAlive?.();
-    stopTrace();
+    stop();
   }
+}
+
+async function approveShopLink(page: Page, link: string, profileName: string): Promise<void> {
+  await authorisePubkyLink(link, profileName, { page, journey: 'buyer payment' });
 }
 
 async function openSeller(storagePath?: string): Promise<StagingBrowser> {
@@ -206,15 +207,46 @@ describe('Marketplace sell and buy in Bitkit', () => {
     }, (how) => how);
 
     const stepLimit = paymentStepTimeoutMs();
-    await runStep('buyer: checkout', async () => {
-      await payForListing(buyer.page, env.pubkyAppBaseUrl, listing.listingPath, title);
-      await minePurchaseConfirmations();
-    });
+    const stopTrace = watchCheckout(buyer.page);
+    try {
+      await runStep('buyer: add to cart', async () => {
+        const added = await withBrowser(() => clickBuyOnce(buyer.page, env.pubkyAppBaseUrl, listing.listingPath));
+        if (!added.approvalLink) return 'added';
+        await approveShopLink(buyer.page, added.approvalLink, title);
+        await withBrowser(() => waitForListingInCart(buyer.page, added.cartCountBefore));
+        return 'added after approval';
+      }, (how) => how);
+      await runStep('buyer: open cart', async () => {
+        await withBrowser(() => openCartFromShop(buyer.page, env.pubkyAppBaseUrl));
+        return withBrowser(() => keepOnlyThisListing(buyer.page, title));
+      }, (how) => how);
+      await runStep('buyer: open checkout', async () => {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const approval = await withBrowser(() => payFromCart(buyer.page));
+          if (!approval) return 'pay clicked';
+          await approveShopLink(buyer.page, approval, title);
+        }
+        throw new Error('Checkout still asked Bitkit to approve purchases.');
+      }, (how) => how);
+      await runStep('buyer: checkout total', async () => {
+        await completeBitkitPayment();
+        return 'Bitkit payment after Pay';
+      }, (how) => how);
+    } finally {
+      stopTrace();
+    }
     await runStep('buyer: order paid', async () => {
+      if (await checkoutSellerConfirmed(buyer.page)) {
+        console.log('buyer: checkout shows seller confirmed payment. Opening orders.');
+      }
       let buyerPaid = await orderShowsPaid(buyer.page, env.pubkyAppBaseUrl, title, stepLimit);
       if (!buyerPaid) {
-        await payForListing(buyer.page, env.pubkyAppBaseUrl, listing.listingPath, title);
-        await minePurchaseConfirmations();
+        await withBrowser(() => openCartFromShop(buyer.page, env.pubkyAppBaseUrl));
+        await withBrowser(() => keepOnlyThisListing(buyer.page, title));
+        const approval = await withBrowser(() => payFromCart(buyer.page));
+        if (approval) await approveShopLink(buyer.page, approval, title);
+        if (approval) await withBrowser(() => payFromCart(buyer.page));
+        await completeBitkitPayment();
         buyerPaid = await orderShowsPaid(buyer.page, env.pubkyAppBaseUrl, title, stepLimit);
       }
       if (!buyerPaid) {
@@ -236,6 +268,7 @@ describe('Marketplace sell and buy in Bitkit', () => {
         throw new Error(`Seller orders did not show the listing as paid. Page said: ${excerpt}`);
       }
     });
+    await runStep('buyer: tx check', () => notePurchaseActivity(), (how) => how);
     console.log(`marketplace: price was ${LISTING_SATS} sats. Buyer minimum funded balance was ${BUYER_MINIMUM_SATS} sats.`);
   });
 });

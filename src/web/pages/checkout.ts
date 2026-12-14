@@ -36,15 +36,35 @@ async function readShopAuthLink(page: Page): Promise<string | undefined> {
   return undefined;
 }
 
-/** Buy opens an approval dialog when the shop has no purchase session yet. */
-async function shopPurchaseApproval(page: Page): Promise<string | undefined> {
+/** The section-nav badge is absent when the cart is empty. */
+async function cartBadgeCount(page: Page): Promise<number> {
+  const badge = shopFrame(page).getByTestId('marketplace-section-nav-cart-badge');
+  if (!(await badge.isVisible().catch(() => false))) return 0;
+  const text = (await badge.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+  const count = Number.parseInt(text, 10);
+  return Number.isFinite(count) ? count : 0;
+}
+
+async function addedToCartToast(page: Page): Promise<boolean> {
+  for (const frame of page.frames()) {
+    const toast = frame.getByText(/added to cart/i);
+    if (await toast.first().isVisible().catch(() => false)) return true;
+  }
+  return false;
+}
+
+/**
+ * Buy adds the variant and stays on the listing. The shop shows "Added to cart"
+ * and raises the cart badge. A purchase session that is not approved yet opens
+ * a Bitkit dialog instead, and that dialog is the only reason this waits longer.
+ */
+async function outcomeAfterBuy(page: Page, beforeCount: number): Promise<string | undefined> {
   const started = Date.now();
-  let deadline = started + 12_000;
+  let deadline = started + 6_000;
   let choseBitkit = false;
   while (Date.now() < deadline) {
-    if (shopShows(page, '/marketplace/checkout') || shopShows(page, '/marketplace/cart')) return undefined;
-    const cartCheckout = shopFrame(page).getByTestId('marketplace-cart-checkout');
-    if (await cartCheckout.isVisible().catch(() => false)) return undefined;
+    if ((await addedToCartToast(page)) || (await cartBadgeCount(page)) > beforeCount) return undefined;
+    if (shopShows(page, '/marketplace/checkout')) return undefined;
     for (const frame of page.frames()) {
       const text = await frame.locator('body').innerText().catch(() => '');
       if (/enable purchases|approve purchases|waiting for approval|copy link/i.test(text)) {
@@ -55,23 +75,28 @@ async function shopPurchaseApproval(page: Page): Promise<string | undefined> {
         await bitkit.click();
         choseBitkit = true;
         deadline = Math.max(deadline, started + 45_000);
-        await page.waitForTimeout(500);
+        await page.waitForTimeout(400);
       }
     }
     const link = await readShopAuthLink(page);
     if (link) return link;
-    if (deadline === started + 12_000 && Date.now() - started > 8_000) return undefined;
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(250);
   }
-  return undefined;
+  const excerpt = (await frameText(page)).slice(0, 300);
+  throw new Error(`Buy did not add the listing to the cart. Page said: ${excerpt}`);
 }
 
+export type ListingCartAdd = {
+  /** Present when Buy opened the purchase-approval dialog instead of adding yet. */
+  approvalLink?: string;
+  cartCountBefore: number;
+};
+
 /**
- * Adds the listing and opens checkout with Bitcoin selected.
- * Returns a pubkyauth URL when the shop asks Bitkit to approve purchases first.
- * The shop often moves inside its iframe, so the parent URL is not the only signal.
+ * Clicks Buy once. The listing handler adds the item to the cart and does not
+ * navigate. Returns a pubkyauth URL when the shop asks Bitkit to approve purchases first.
  */
-export async function beginBitkitCheckout(page: Page, baseUrl: string, listingPath: string): Promise<string | undefined> {
+export async function clickBuyOnce(page: Page, baseUrl: string, listingPath: string): Promise<ListingCartAdd> {
   await openShopPath(page, baseUrl, listingPath);
   const frame = shopFrame(page);
   const buy = frame.getByRole('button', { name: /^buy$/i });
@@ -80,47 +105,118 @@ export async function beginBitkitCheckout(page: Page, baseUrl: string, listingPa
     const excerpt = (await frameText(page)).slice(0, 300);
     throw new Error(`Buy stayed disabled. Page said: ${excerpt}`);
   }
+  const cartCountBefore = await cartBadgeCount(page);
   await buy.click();
-  const approval = await shopPurchaseApproval(page);
-  if (approval) return approval;
+  const approvalLink = await outcomeAfterBuy(page, cartCountBefore);
+  return { approvalLink, cartCountBefore };
+}
 
-  for (let attempt = 0; attempt < 2 && !shopShows(page, '/marketplace/checkout'); attempt += 1) {
-    const deadline = Date.now() + 45_000;
-    let clickedCartCheckout = false;
-    while (Date.now() < deadline && !shopShows(page, '/marketplace/checkout')) {
-      const cartCheckout = shopFrame(page).getByTestId('marketplace-cart-checkout');
-      if (await cartCheckout.isVisible().catch(() => false)) {
-        await cartCheckout.click();
-        clickedCartCheckout = true;
+/** After Bitkit approves the purchase session, the stored Buy click adds the item. */
+export async function waitForListingInCart(page: Page, cartCountBefore: number): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    if ((await addedToCartToast(page)) || (await cartBadgeCount(page)) > cartCountBefore) return;
+    if (shopShows(page, '/marketplace/cart') || shopShows(page, '/marketplace/checkout')) return;
+    await page.waitForTimeout(250);
+  }
+  const excerpt = (await frameText(page)).slice(0, 300);
+  throw new Error(`The listing was not in the cart after purchase approval. Page said: ${excerpt}`);
+}
+
+/** Opens the cart from the shop's Cart nav item. The path is only used when that item is missing. */
+export async function openCartFromShop(page: Page, baseUrl: string): Promise<void> {
+  const nav = shopFrame(page).getByTestId('marketplace-section-nav').getByRole('link', { name: /cart/i });
+  if (await nav.first().isVisible().catch(() => false)) {
+    await nav.first().click();
+  } else {
+    console.log('buyer: the cart nav item was not on the page. Opening the cart path.');
+    await openShopPath(page, baseUrl, '/shop/marketplace/cart');
+  }
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && !shopShows(page, '/marketplace/cart')) {
+    await page.waitForTimeout(250);
+  }
+  if (!shopShows(page, '/marketplace/cart')) {
+    const excerpt = (await frameText(page)).slice(0, 300);
+    throw new Error(`The cart did not open. Page said: ${excerpt}`);
+  }
+}
+
+/**
+ * Leaves exactly one line for this listing, quantity 1.
+ * Earlier runs can leave other listings in the same browser cart.
+ */
+export async function keepOnlyThisListing(page: Page, title: string): Promise<string> {
+  const frame = shopFrame(page);
+  const expected = `Remove ${title}`;
+  let removed = 0;
+  for (;;) {
+    const buttons = frame.getByRole('button', { name: /^remove /i });
+    const count = await buttons.count();
+    let staleIndex = -1;
+    let staleName = '';
+    for (let index = 0; index < count; index += 1) {
+      const label = (await buttons.nth(index).getAttribute('aria-label').catch(() => '')) ?? '';
+      if (label !== expected) {
+        staleIndex = index;
+        staleName = label.replace(/^Remove\s+/i, '') || 'untitled';
         break;
       }
-      if (shopShows(page, '/marketplace/cart')) break;
-      await page.waitForTimeout(500);
     }
-    if (shopShows(page, '/marketplace/checkout') || clickedCartCheckout) break;
-    if (attempt === 0) {
-      console.log('buyer: checkout did not open after Buy. Opening the listing again.');
-      await openShopPath(page, baseUrl, listingPath);
-      const again = shopFrame(page).getByRole('button', { name: /^buy$/i });
-      await again.waitFor({ state: 'visible', timeout: 60_000 });
-      await again.click();
-      const againApproval = await shopPurchaseApproval(page);
-      if (againApproval) return againApproval;
-      continue;
+    if (staleIndex < 0) break;
+    console.log(`buyer: removed a stale cart item (${staleName}).`);
+    await buttons.nth(staleIndex).click();
+    removed += 1;
+    await page.waitForTimeout(400);
+    if (removed > 12) {
+      throw new Error('The cart still has items other than this listing.');
     }
-    await openShopPath(page, baseUrl, '/shop/marketplace/cart');
-    const checkout = shopFrame(page).getByTestId('marketplace-cart-checkout');
-    try {
-      await checkout.waitFor({ state: 'visible', timeout: 30_000 });
-    } catch {
+  }
+  const lines = await frame.getByRole('button', { name: expected, exact: true }).count();
+  if (lines !== 1) {
+    const excerpt = (await frameText(page)).slice(0, 300);
+    throw new Error(`Cart has ${lines} lines for this listing. Expected one. Page said: ${excerpt}`);
+  }
+  const decrease = frame.getByRole('button', { name: `Decrease ${title} quantity`, exact: true });
+  if (await decrease.isVisible().catch(() => false)) {
+    const quantityText = decrease.locator('xpath=following-sibling::*[1]');
+    let quantity = Number.parseInt((await quantityText.innerText().catch(() => '')).trim(), 10);
+    while (quantity > 1) {
+      console.log(`buyer: this listing was in the cart with quantity ${quantity}. Reducing it to 1.`);
+      await decrease.click();
+      await page.waitForTimeout(300);
+      quantity = Number.parseInt((await quantityText.innerText().catch(() => '')).trim(), 10);
+    }
+    if (quantity !== 1) {
+      throw new Error(`Cart quantity for this listing is ${Number.isFinite(quantity) ? quantity : 'unreadable'}. Expected 1.`);
+    }
+  }
+  return removed > 0 ? `one line, removed ${removed} stale` : 'one line';
+}
+
+/** Clicks the cart's checkout control, selects Bitcoin, and clicks Pay. */
+export async function payFromCart(page: Page): Promise<string | undefined> {
+  if (!shopShows(page, '/marketplace/checkout')) {
+    const frame = shopFrame(page);
+    const checkout = frame.getByTestId('marketplace-cart-checkout');
+    const count = await checkout.count();
+    let clicked = false;
+    for (let index = 0; index < count; index += 1) {
+      const button = checkout.nth(index);
+      if (!(await button.isVisible().catch(() => false))) continue;
+      if (!(await button.isEnabled().catch(() => false))) continue;
+      await button.click();
+      clicked = true;
+      break;
+    }
+    if (!clicked) {
       const excerpt = (await frameText(page)).slice(0, 300);
       throw new Error(`Cart has no checkout button. Page said: ${excerpt}`);
     }
-    await checkout.click();
   }
-  const checkoutDeadline = Date.now() + 90_000;
+  const checkoutDeadline = Date.now() + 30_000;
   while (Date.now() < checkoutDeadline && !shopShows(page, '/marketplace/checkout')) {
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(250);
   }
   if (!shopShows(page, '/marketplace/checkout')) {
     const excerpt = (await frameText(page)).slice(0, 300);
@@ -201,6 +297,11 @@ export async function revealDigitalDeliveryText(page: Page, title: string, expec
   if (!body.includes(expected)) {
     throw new Error(`Digital delivery did not show the seller's text. It said: ${body.slice(0, 120)}`);
   }
+}
+
+/** The checkout copy the shop shows once the seller has accepted the Bitkit payment. */
+export async function checkoutSellerConfirmed(page: Page): Promise<boolean> {
+  return /seller confirmed payment/i.test(await frameText(page));
 }
 
 /** True when this signed-in shop shows the listing title next to a Paid status. */
