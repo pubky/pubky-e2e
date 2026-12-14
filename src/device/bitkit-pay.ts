@@ -125,9 +125,16 @@ async function paymentRequestVisible(): Promise<boolean> {
 }
 
 /**
+ * Bitkit shows the bell as soon as a request is pending. If the confirmation closes while the
+ * payment details are still pending, that request stays on the bell and Bitkit does not open
+ * the sheet again. Paying it from the list is the retry Bitkit expects. The list stays closed
+ * long enough for a confirmation that appears on its own to be used instead.
+ */
+const LIST_AFTER_BELL_MS = 75_000;
+
+/**
  * Waits for the shop's payment request and completes it.
- * Each step has its own five-minute bound. Nothing here backgrounds Bitkit or opens the bell:
- * a request that only sits in the bell is recorded as slow or missing, not refreshed away.
+ * Each step has its own five-minute bound. Nothing here backgrounds Bitkit or pulls to refresh.
  * A Pay button that is already on screen is tapped, because that is the payment itself.
  */
 export async function completeBitkitPayment(): Promise<void> {
@@ -138,6 +145,8 @@ export async function completeBitkitPayment(): Promise<void> {
   const requestDeadline = requestStarted + paymentStepTimeoutMs();
   let tappedDetailsPay = false;
   let tappedListPay = false;
+  let openedList = false;
+  let bellSeenAt: number | undefined;
   let nextNote = requestStarted + 30_000;
   while (Date.now() < requestDeadline) {
     if (await paymentRequestVisible()) {
@@ -147,6 +156,17 @@ export async function completeBitkitPayment(): Promise<void> {
     if (Date.now() >= nextNote) {
       nextNote = Date.now() + 30_000;
       await notePaymentScreen('still waiting for a payment request');
+    }
+    if (!openedList && (await displayed('PaymentRequestsBell'))) {
+      bellSeenAt ??= Date.now();
+      const bellWaited = Date.now() - bellSeenAt;
+      if (bellWaited >= LIST_AFTER_BELL_MS && !(await paymentRequestVisible())) {
+        await tap('PaymentRequestsBell');
+        openedList = true;
+        console.log(
+          'buyer: the confirmation sheet stayed closed after the bell. Paying the request in the list.',
+        );
+      }
     }
     if (await displayed('PubkyAuthAuthorize')) await pressAuthorizeUntilDismissed();
     const sheet = await dismissOneBlockingSheet();

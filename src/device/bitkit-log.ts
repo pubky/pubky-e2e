@@ -112,7 +112,7 @@ export function savePaymentWindowLogcat(label: string): string[] {
     .split('\n')
     .map((line) => safeTraceLine(line))
     .filter((line) => line.length > 0 && !PAYMENT_NOISE.test(line) && !/[A-Za-z0-9+/=]{40,}/.test(line));
-  const focused = raw.filter((line) => PAYMENT_FOCUS.test(line)).slice(0, 32);
+  const focused = raw.filter((line) => PAYMENT_FOCUS.test(line)).slice(-32);
   const ldk = raw.filter((line) => PAYMENT_LDK.test(line) && !PAYMENT_FOCUS.test(line)).slice(0, 8);
   const lines = [...focused, ...ldk];
   writePaykitTrace(label, [`${new Date().toISOString()} ${label}`, ...lines]);
