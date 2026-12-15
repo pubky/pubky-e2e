@@ -1,13 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import {
-  generateClockQrSequence,
-  QR_MARGIN_RIGHT,
-  QR_OFFSET_FROM_BOTTOM,
-  type ClockQrHalf,
-} from './clock-qr';
 
 /**
  * Puts the browser and Bitkit recordings on one wall clock.
@@ -229,29 +222,23 @@ function ffmpegText(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/:/g, '\\:').replace(/'/g, "\\'");
 }
 
-function clockFilter(
-  font: string | undefined,
-  epochSeconds: number,
-  caption?: string,
-): string {
+function clockFilter(font: string | undefined, epochSeconds: number, caption?: string): string {
   if (!font) return '';
-  const baseEpoch = Math.floor(epochSeconds);
-  const clock = `drawtext=fontfile='${ffmpegText(font)}':text='%{pts\\:gmtime\\:${baseEpoch}\\:%H\\\\\\:%M\\\\\\:%S}':x=w-tw-16:y=h-th-14:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=8`;
+  const clock = `drawtext=fontfile='${ffmpegText(font)}':text='%{pts\\:gmtime\\:${Math.floor(epochSeconds)}\\:%H\\\\\\:%M\\\\\\:%S}':x=w-tw-16:y=h-th-14:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=8`;
   const label = caption
     ? `,drawtext=fontfile='${ffmpegText(font)}':text='${ffmpegText(caption)}':x=16:y=h-th-14:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=8`
     : '';
   return `,${clock}${label}`;
 }
 
-export async function renderTimeline(options: {
+export function renderTimeline(options: {
   inputs: Anchored[];
   spans: Span[];
   output: string;
   width: number;
   height: number;
-  half: ClockQrHalf;
   font?: string;
-}): Promise<boolean> {
+}): boolean {
   const pieces = options.spans.flatMap((span) => fillSpan(span, options.inputs));
   if (pieces.length === 0) return false;
   const mediaUses = new Map<number, number>();
@@ -271,79 +258,50 @@ export async function renderTimeline(options: {
     );
     splitIndex.set(input, 0);
   }
-
-  const qrDir = fs.mkdtempSync(path.join(os.tmpdir(), 'timeline-qr-'));
-  try {
-    const qrInputs: Array<{ pattern: string }> = [];
-    const concat: string[] = [];
-    for (let index = 0; index < pieces.length; index += 1) {
-      const piece = pieces[index];
-      const label = `[p${index}]`;
-      concat.push(label);
-      if (piece.kind === 'card') {
-        const title = piece.label && options.font
-          ? `,drawtext=fontfile='${ffmpegText(options.font)}':text='${ffmpegText(piece.label)}':x=(w-text_w)/2:y=(h-text_h)/2:fontsize=32:fontcolor=white`
-          : '';
-        chains.push(
-          `color=c=0x111111:s=${options.width}x${options.height}:d=${piece.duration.toFixed(3)}:r=15,format=yuv420p${title}${label}`,
-        );
-        continue;
-      }
-
-      const durationSec = piece.kind === 'blank' ? piece.duration : piece.end - piece.start;
-      const qrInputIndex = options.inputs.length + qrInputs.length;
-      const qrSeq = await generateClockQrSequence(
-        qrDir,
-        `p${index}`,
-        options.half,
-        piece.wallStartMs / 1000,
-        durationSec,
-      );
-      qrInputs.push({ pattern: qrSeq.pattern });
-
-      const baseLabel = `[b${index}]`;
-      const drawn = clockFilter(options.font, piece.wallStartMs / 1000, piece.caption);
-      if (piece.kind === 'blank') {
-        chains.push(
-          `color=c=0x111111:s=${options.width}x${options.height}:d=${piece.duration.toFixed(3)}:r=15,format=yuv420p${drawn}${baseLabel}`,
-        );
-      } else {
-        const slot = splitIndex.get(piece.input) ?? 0;
-        splitIndex.set(piece.input, slot + 1);
-        const duration = durationSec.toFixed(3);
-        // trim ends at the last frame it is given. A timestamp hole before that end used to
-        // shorten the piece and slide every later frame forward. Pad back out to the wall-clock length.
-        chains.push(
-          `[i${piece.input}x${slot}]trim=start=${piece.start.toFixed(3)}:end=${piece.end.toFixed(3)},setpts=PTS-STARTPTS,fps=15,tpad=stop_mode=clone:stop_duration=${duration},trim=duration=${duration},scale=${options.width}:${options.height}:force_original_aspect_ratio=decrease,pad=${options.width}:${options.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p${drawn}${baseLabel}`,
-        );
-      }
+  const concat: string[] = [];
+  pieces.forEach((piece, index) => {
+    const label = `[p${index}]`;
+    concat.push(label);
+    if (piece.kind === 'blank' || piece.kind === 'card') {
+      const epoch = piece.kind === 'blank' ? piece.wallStartMs / 1000 : 0;
+      const drawn = piece.kind === 'blank' ? clockFilter(options.font, epoch, piece.caption) : '';
+      const title = piece.kind === 'card' && piece.label && options.font
+        ? `,drawtext=fontfile='${ffmpegText(options.font)}':text='${ffmpegText(piece.label)}':x=(w-text_w)/2:y=(h-text_h)/2:fontsize=32:fontcolor=white`
+        : '';
       chains.push(
-        `${baseLabel}[${qrInputIndex}:v]overlay=x=W-w-${QR_MARGIN_RIGHT}:y=H-h-${QR_OFFSET_FROM_BOTTOM}:eof_action=repeat:shortest=1${label}`,
+        `color=c=0x111111:s=${options.width}x${options.height}:d=${piece.duration.toFixed(3)}:r=15,format=yuv420p${title}${drawn}${label}`,
       );
+      return;
     }
-    chains.push(`${concat.join('')}concat=n=${concat.length}:v=1:a=0[v]`);
-    const args = ['-y'];
-    for (const input of options.inputs) args.push('-i', input.file);
-    for (const qr of qrInputs) args.push('-framerate', '1', '-i', qr.pattern);
-    args.push(
-      '-filter_complex', chains.join(';'),
-      '-map', '[v]',
-      '-an',
-      '-c:v', 'libx264',
-      '-preset', 'ultrafast',
-      '-pix_fmt', 'yuv420p',
-      '-movflags', '+faststart',
-      options.output,
+    const slot = splitIndex.get(piece.input) ?? 0;
+    splitIndex.set(piece.input, slot + 1);
+    const drawn = clockFilter(options.font, piece.wallStartMs / 1000, piece.caption);
+    const duration = (piece.end - piece.start).toFixed(3);
+    // trim ends at the last frame it is given. A timestamp hole before that end used to
+    // shorten the piece and slide every later frame forward. Pad back out to the wall-clock length.
+    chains.push(
+      `[i${piece.input}x${slot}]trim=start=${piece.start.toFixed(3)}:end=${piece.end.toFixed(3)},setpts=PTS-STARTPTS,fps=15,tpad=stop_mode=clone:stop_duration=${duration},trim=duration=${duration},scale=${options.width}:${options.height}:force_original_aspect_ratio=decrease,pad=${options.width}:${options.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p${drawn}${label}`,
     );
-    const result = run('ffmpeg', args);
-    if (!result.ok) {
-      console.warn(`ffmpeg could not render ${path.basename(options.output)}. ${result.stderr.trim().split('\n').slice(-6).join(' ')}`);
-      return false;
-    }
-    return fs.existsSync(options.output) && fs.statSync(options.output).size > 0;
-  } finally {
-    fs.rmSync(qrDir, { recursive: true, force: true });
+  });
+  chains.push(`${concat.join('')}concat=n=${concat.length}:v=1:a=0[v]`);
+  const args = ['-y'];
+  for (const input of options.inputs) args.push('-i', input.file);
+  args.push(
+    '-filter_complex', chains.join(';'),
+    '-map', '[v]',
+    '-an',
+    '-c:v', 'libx264',
+    '-preset', 'ultrafast',
+    '-pix_fmt', 'yuv420p',
+    '-movflags', '+faststart',
+    options.output,
+  );
+  const result = run('ffmpeg', args);
+  if (!result.ok) {
+    console.warn(`ffmpeg could not render ${path.basename(options.output)}. ${result.stderr.trim().split('\n').slice(-6).join(' ')}`);
+    return false;
   }
+  return fs.existsSync(options.output) && fs.statSync(options.output).size > 0;
 }
 
 export function sideWidth(file: string, height = 720): number {

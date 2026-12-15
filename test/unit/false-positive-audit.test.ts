@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import type { FrameLocator, Locator, Page } from 'playwright-core';
-import { parseClockQrPayload } from '../../scripts/clock-qr';
+import { clockSeconds } from '../../scripts/check-video-sync';
 import {
   detectBitkitPaymentError,
   findPaymentRequestPayId,
@@ -398,22 +398,37 @@ describe('false-positive audit: fail-closed regressions', () => {
     });
   });
 
-  describe('video sync QR verification (verified against scripts/check-video-sync.ts)', () => {
+  describe('video sync OCR matchers and clock validation (verified against scripts/check-video-sync.ts)', () => {
     const syncSource = fs.readFileSync(path.resolve('scripts', 'check-video-sync.ts'), 'utf8');
 
-    it('uses QR decoding via zbarimg with no Tesseract OCR or +1s re-read', () => {
-      assert.equal(syncSource.includes('tesseract'), false);
-      assert.equal(syncSource.includes('at + 1'), false);
-      assert.equal(syncSource.includes('zbarimg'), true);
+    it('rejects Bitkit home screen text in payment-slider-visible matcher', () => {
+      const match = /'payment-slider-visible':\s*(\/[^/]+\/[a-z]*)/.exec(syncSource);
+      assert.ok(match, 'expected payment-slider-visible matcher in scripts/check-video-sync.ts');
+      const regex = new RegExp(match[1].slice(1, match[1].lastIndexOf('/')), match[1].slice(match[1].lastIndexOf('/') + 1));
+
+      const homeScreenOcr = 'Savings $ 0.00 Sent to Wallet2 Confirms in ±20m Send Receive';
+      assert.equal(regex.test(homeScreenOcr), false);
+      assert.equal(regex.test('Payment Request Show Details Swipe to pay'), true);
     });
 
-    it('rejects malformed payloads and mismatched half prefixes in parseClockQrPayload', () => {
-      assert.equal(parseClockQrPayload('99:88:77').ok, false);
-      assert.equal(parseClockQrPayload('B|123').ok, false);
-      assert.equal(parseClockQrPayload('B|1797350123000', 'M').ok, false);
-      const valid = parseClockQrPayload('B|1797350123000', 'B');
-      assert.equal(valid.ok, true);
-      if (valid.ok) assert.equal(valid.epochMs, 1_797_350_123_000);
+    it('rejects unrelated Bitkit Profile/Drawer screens in authorize-visible matcher', () => {
+      const match = /'authorize-visible':\s*(\/[^/]+\/[a-z]*)/.exec(syncSource);
+      assert.ok(match, 'expected authorize-visible matcher in scripts/check-video-sync.ts');
+      const regex = new RegExp(match[1].slice(1, match[1].lastIndexOf('/')), match[1].slice(match[1].lastIndexOf('/') + 1));
+
+      const profileScreenOcr = 'Pubky Profile Wallet1 Edit Profile Copy';
+      assert.equal(regex.test(profileScreenOcr), false);
+      assert.equal(regex.test('Authorize staging.pubky.app'), true);
+    });
+
+    it('removes the +1s clock re-read completely', () => {
+      assert.equal(syncSource.includes('at + 1'), false);
+    });
+
+    it('rejects impossible OCR timestamps like 99:88:77 in clockSeconds', () => {
+      assert.equal(clockSeconds('99:88:77'), undefined);
+      assert.equal(clockSeconds('24:00:00'), undefined);
+      assert.equal(clockSeconds('23:59:59'), 23 * 3600 + 59 * 60 + 59);
     });
   });
 

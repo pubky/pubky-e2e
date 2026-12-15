@@ -48,17 +48,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install QR decoder for unit tests
-        run: |
-          set -euo pipefail
-          packages=()
-          if ! command -v ffmpeg >/dev/null 2>&1; then packages+=(ffmpeg); fi
-          if ! command -v zbarimg >/dev/null 2>&1; then packages+=(zbar-tools); fi
-          if [ "${#packages[@]}" -gt 0 ]; then
-            sudo apt-get update
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
-          fi
-
       - name: Lint
         run: npm run lint
 
@@ -235,20 +224,19 @@ jobs:
           sudo apt-get clean
           df -h /
 
-      - name: Install media tools
+      - name: Install media and OCR tools
         run: |
           set -euo pipefail
           packages=()
           if ! command -v ffmpeg >/dev/null 2>&1; then packages+=(ffmpeg); fi
-          if ! command -v zbarimg >/dev/null 2>&1; then packages+=(zbar-tools); fi
+          if ! command -v tesseract >/dev/null 2>&1; then packages+=(tesseract-ocr); fi
           if [ ! -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ]; then packages+=(fonts-dejavu-core); fi
           if [ "${#packages[@]}" -gt 0 ]; then
             sudo apt-get update
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
           fi
           ffmpeg -version | head -n 1
-          ffmpeg -hide_banner -filters | grep -Ei 'qrencode|quirc' || echo "ffmpeg has neither qrencode nor quirc filter"
-          zbarimg --version
+          tesseract --version | head -n 1
 
       - name: Proton egress
         id: proton

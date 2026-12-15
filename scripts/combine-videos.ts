@@ -143,7 +143,7 @@ function removeRawRecordings(directory: string): void {
   }
 }
 
-async function combineSpec(directory: string): Promise<void> {
+function combineSpec(directory: string): void {
   try {
     const timing = readTiming(path.join(directory, 'timing.json'));
     if (!timing) return;
@@ -197,7 +197,7 @@ async function combineSpec(directory: string): Promise<void> {
       const endMs = Math.max(...browsers.map((browser) => browser.endMs));
       const spans = timelineSpans(originMs, endMs, cuts);
       const browserWidth = sideWidth(browsers[0].file, height);
-      await renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, half: 'B', font });
+      renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, font });
       return;
     }
     if (browsers.length === 0) {
@@ -206,7 +206,7 @@ async function combineSpec(directory: string): Promise<void> {
       const endMs = Math.max(...androids.map((segment) => segment.endMs));
       const spans = timelineSpans(originMs, endMs, cuts);
       const androidWidth = sideWidth(androids[0].file, height);
-      await renderTimeline({ inputs: androids, spans, output: androidOut, width: androidWidth, height, half: 'M', font });
+      renderTimeline({ inputs: androids, spans, output: androidOut, width: androidWidth, height, font });
       return;
     }
     const originMs = timelineOrigin(androids[0].startMs, timing.revealAtMs, cuts);
@@ -217,8 +217,8 @@ async function combineSpec(directory: string): Promise<void> {
     const spans = timelineSpans(originMs, endMs, cuts);
     const androidWidth = sideWidth(androids[0].file, height);
     const browserWidth = sideWidth(browsers[0].file, height);
-    const androidOk = await renderTimeline({ inputs: androids, spans, output: androidOut, width: androidWidth, height, half: 'M', font });
-    const browserOk = await renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, half: 'B', font });
+    const androidOk = renderTimeline({ inputs: androids, spans, output: androidOut, width: androidWidth, height, font });
+    const browserOk = renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, font });
     if (!androidOk || !browserOk) {
       throw new Error(`${path.basename(directory)}: the shared timeline could not be rendered, so the recordings were not published.`);
     }
@@ -260,7 +260,7 @@ async function combineSpec(directory: string): Promise<void> {
   }
 }
 
-async function main(): Promise<void> {
+function main(): void {
   const root = path.resolve(process.argv[2] ?? 'artifacts/videos');
   if (!fs.existsSync(root)) {
     warn(`No video directory at ${root}. Skipping combination.`);
@@ -274,7 +274,7 @@ async function main(): Promise<void> {
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     try {
-      await combineSpec(path.join(root, entry.name));
+      combineSpec(path.join(root, entry.name));
     } catch (error) {
       const message = error instanceof Error ? error.message : 'unknown error';
       warn(message);
@@ -292,7 +292,9 @@ function runOk(command: string): boolean {
   return result.status === 0 && !result.error;
 }
 
-void main().catch((error) => {
+try {
+  main();
+} catch (error) {
   console.error(error instanceof Error ? error.message : 'Video combination failed.');
   process.exit(1);
-});
+}
