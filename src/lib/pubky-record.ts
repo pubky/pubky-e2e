@@ -51,11 +51,14 @@ export async function describePubky(value: string): Promise<PubkyRecord> {
       const message = error instanceof Error ? error.message : 'unknown error';
       throw new Error(`profile.json lookup failed for ${pubky}: ${message.slice(0, 180)}`);
     }
-    hasProfile = response.ok;
     if (response.ok) {
       const body: unknown = await response.json().catch(() => undefined);
       if (body && typeof body === 'object' && 'name' in body && typeof body.name === 'string') {
-        profileName = body.name.slice(0, 80);
+        const trimmed = body.name.trim();
+        if (trimmed.length > 0) {
+          hasProfile = true;
+          profileName = trimmed.slice(0, 80);
+        }
       }
     } else {
       console.log(`profile.json for ${pubky} returned HTTP ${response.status}.`);

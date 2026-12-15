@@ -36,15 +36,25 @@ export async function createHomePost(page: Page, content: string): Promise<void>
   await card.first().waitFor({ state: 'visible', timeout: 30_000 });
 }
 
-/** Clicks the profile copy control and returns whatever the app wrote to the clipboard. */
+/** Clicks the profile copy control and returns the valid 52-char pubky written to the clipboard. */
 export async function copyProfilePublicKey(page: Page): Promise<string> {
   await page.locator('[data-cy="header-nav-profile-btn"]').click();
   await page.locator('[data-testid="profile-page-header"]').waitFor({ state: 'visible', timeout: 30_000 });
   await page.evaluate('window.__copied = ""');
   await page.locator('[data-cy="profile-copy-pubkey-btn"]').click();
   const copied = (await readCopiedText(page)).trim();
-  if (!copied.startsWith('pubky')) {
-    throw new Error('Profile copy did not yield a pubky string.');
+  if (!/^pubky[0-9a-z]{52}$/.test(copied)) {
+    throw new Error(`Profile copy did not yield a valid pubky public key (got length ${copied.length}).`);
   }
   return copied;
+}
+
+/** Verifies the profile page header displays the expected profile name. */
+export async function assertProfileName(page: Page, expectedName: string): Promise<void> {
+  const header = page.locator('[data-testid="profile-page-header"]');
+  await header.waitFor({ state: 'visible', timeout: 30_000 });
+  const text = (await header.innerText()).replace(/\s+/g, ' ').trim();
+  if (!text.includes(expectedName)) {
+    throw new Error(`Profile header did not display "${expectedName}". Header said: ${text.slice(0, 160)}`);
+  }
 }

@@ -10,7 +10,7 @@ import { RUN_ID } from '../../src/lib/run';
 import { keepAppiumAlive } from '../../src/lib/session';
 import { currentRecording, runStep } from '../../src/lib/videos';
 import { launchStagingBrowser, type StagingBrowser } from '../../src/web/browser';
-import { copyProfilePublicKey, createHomePost } from '../../src/web/pages/home';
+import { assertProfileName, copyProfilePublicKey, createHomePost } from '../../src/web/pages/home';
 import { startSignUp } from '../../src/web/pages/landing';
 import { chooseBitkit, copySignupGrant, finishOnboarding, submitSmsCode, waitForProfileStep } from '../../src/web/pages/onboarding';
 
@@ -67,8 +67,10 @@ describe('SMS sign-up approved in Bitkit', () => {
         }
         await createHomePost(web!.page, post);
         const webPubky = await copyProfilePublicKey(web!.page);
+        await assertProfileName(web!.page, profileName);
         stopKeepAlive?.();
         stopKeepAlive = undefined;
+        await driver.setClipboard('', 'plaintext').catch(() => undefined);
         const bitkitPubky = (await readPubkyFromProfileCopy(webPubky)).trim();
         if (bitkitPubky !== webPubky) {
           throw new Error('Bitkit profile pubky does not match the pubky copied from pubky-app.');

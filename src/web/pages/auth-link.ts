@@ -41,15 +41,14 @@ export async function tryReadShopAuthLinkFromFrames(page: Page): Promise<string 
 }
 
 async function copiedFrom(page: Page, frame: Frame, button: ReturnType<Frame['locator']>): Promise<string> {
+  await button.waitFor({ state: 'visible', timeout: 15_000 });
   await frame.evaluate('window.__copied = ""').catch(() => undefined);
-  await button.click({ force: true });
+  await button.click();
   const copied = await readFrameCopy(frame);
   if (AUTHK_LINK.test(copied)) return copied;
   const pageCopy = (await readCopiedText(page)).trim();
   if (AUTHK_LINK.test(pageCopy)) return pageCopy;
-  const href = await firstPubkyAuthHref(frame);
-  if (href && AUTHK_LINK.test(href)) return href;
-  throw new Error('Copied control did not yield a pubkyauth URL.');
+  throw new Error('Copied control did not write a pubkyauth URL to the clipboard.');
 }
 
 /**
@@ -62,10 +61,13 @@ export async function copyShopAuthLinkFromFrames(page: Page): Promise<string> {
     let hrefMatch: string | undefined;
     let buttonMatch: { frame: Frame; button: ReturnType<Frame['locator']> } | undefined;
     for (const frame of page.frames()) {
+      const button = frame.locator(COPY_BUTTON).first();
+      if ((await button.count().catch(() => 0)) > 0 && (await button.isVisible().catch(() => false))) {
+        buttonMatch = { frame, button };
+        break;
+      }
       const href = await firstPubkyAuthHref(frame);
       if (href && AUTHK_LINK.test(href)) hrefMatch = href;
-      const button = frame.locator(COPY_BUTTON).first();
-      if ((await button.count().catch(() => 0)) > 0) buttonMatch = { frame, button };
     }
     if (buttonMatch) return copiedFrom(page, buttonMatch.frame, buttonMatch.button);
     if (hrefMatch) return hrefMatch;
@@ -90,9 +92,7 @@ export async function copyPubkyAuthLink(page: Page, root: Page | Frame = page): 
   await target.click();
   const link = root === page ? (await readCopiedText(page)).trim() : await readFrameCopy(root as Frame);
   if (!AUTHK_LINK.test(link)) {
-    const href = await firstPubkyAuthHref(root);
-    if (href && AUTHK_LINK.test(href)) return href;
-    throw new Error('Copied control did not yield a pubkyauth URL.');
+    throw new Error('Copy button did not write a pubkyauth URL to the clipboard.');
   }
   return link;
 }

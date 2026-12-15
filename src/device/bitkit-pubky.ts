@@ -23,6 +23,7 @@ export async function copyActivePubky(): Promise<string | undefined> {
     await leaveProfile();
     return undefined;
   }
+  await driver.setClipboard('', 'plaintext').catch(() => undefined);
   await tap('ProfileCopy');
   const copied = (await getClipboardPlaintext()).trim();
   if (!/^pubky[0-9a-z]{52}$/.test(copied) && !/^[0-9a-z]{52}$/.test(copied)) {
