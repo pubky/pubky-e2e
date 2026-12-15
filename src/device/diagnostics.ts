@@ -4,7 +4,7 @@
  */
 const PAYMENT_CONTROL_IDS = [
   'GRAB',
-  'SendConfirmation',
+  'SendConfirm',
   'SendConfirmToggleDetails',
   'PaymentRequestsBell',
   'PaymentRequestsSheet',
@@ -12,6 +12,8 @@ const PAYMENT_CONTROL_IDS = [
   'PaymentRequestPreparing',
   'PaymentRequestDetailsPay',
   'SendSuccess',
+  'SendFailure',
+  'PaymentFailedToast',
 ] as const;
 
 const RESTORE_CONTROL_IDS = [
@@ -19,15 +21,11 @@ const RESTORE_CONTROL_IDS = [
   'Send',
   'ActivityShort-0',
   'GetStartedButton',
-  'MoveToSparkIntroLater',
   'ReceivedTransactionButton',
   'UsdtIntroDecline',
   'BackupIntroViewCancel',
   'HighBalanceSheetContinue',
   'BackgroundPaymentsIntro-later',
-  'UpdateSpendingBalanceLater',
-  'UpdateSpendingBalanceDismiss',
-  'SpendingBalanceUpdatedOk',
   'QuickpayIntro-button',
   'BackupIntroViewDescription',
   'TryAgainButton',

@@ -19,17 +19,13 @@ const SHEET_CLICKS = [
   'BackupIntroViewCancel',
   'HighBalanceSheetContinue',
   'BackgroundPaymentsIntro-later',
-  'MoveToSparkIntroLater',
-  'UpdateSpendingBalanceLater',
-  'UpdateSpendingBalanceDismiss',
-  'SpendingBalanceUpdatedOk',
 ] as const;
 
 /** Sheets the Bitkit helpers close with a downward swipe. */
 const SHEET_SWIPES = ['QuickpayIntro-button', 'BackupIntroViewDescription'] as const;
 
 const RESTORE_LOG =
-  /vss|ldk|electrum|electrs|spark|breez|firebase|spending balance|channel|restore|GetStarted|MoveToSpark/i;
+  /vss|ldk|electrum|electrs|spark|breez|firebase|spending balance|channel|restore|waitForRestoreIfNeeded|WalletRestoreError|GetStarted/i;
 
 const SHEET_CLICK_PATTERN = `^(${SHEET_CLICKS.join('|')})$`;
 const SHEET_SWIPE_PATTERN = `^(${SHEET_SWIPES.join('|')})$`;
@@ -136,11 +132,11 @@ function restoreExcerpt(text: string): string[] {
     .filter((line) => line.length > 0 && RESTORE_LOG.test(line))
     .filter((line) => !/privatekey|mnemonic|pubkyauth|authorization|httprelay|inbox\/|secret=/i.test(line))
     .filter((line) => !/[A-Za-z0-9+/=]{40,}/.test(line))
-    .slice(0, 40);
+    .slice(-80);
 }
 
 /** Writes a small restore note on every attempt, including when a later retry passes. */
-export function saveRestoreNote(label: string, visible: string[]): void {
+export function saveRestoreNote(label: string, visible: string[]): string[] {
   const directory = path.resolve('artifacts', 'restore');
   fs.mkdirSync(directory, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -156,6 +152,7 @@ export function saveRestoreNote(label: string, visible: string[]): void {
   fs.writeFileSync(path.join(directory, `${stamp}-${slug}.txt`), body);
   console.log(`Restore note ${slug}: visible ${visible.join(', ') || 'none'}. Log lines ${excerpt.length}.`);
   for (const line of excerpt.slice(0, 8)) console.log(line);
+  return excerpt;
 }
 
 export function saveBitkitSetupLogcat(): void {
@@ -212,7 +209,18 @@ export async function restoreWalletFromSeed(seed: string, role = 'wallet'): Prom
     await restoreWallet(seed, { reinstall: true });
   } catch (error) {
     const visible = await visibleControls();
-    saveRestoreNote('restore-failed', visible);
+    const excerpt = saveRestoreNote('restore-failed', visible);
+    if (visible.includes('TryAgainButton') || (error instanceof Error && error.message.includes('WalletRestoreErrorView'))) {
+      const timeoutLine = excerpt.find((line) => /waitForRestoreIfNeeded timeout/i.test(line));
+      const summary = process.env.GITHUB_STEP_SUMMARY;
+      if (summary) {
+        const detail = timeoutLine ? ` Logcat: \`${timeoutLine}\`.` : '';
+        fs.appendFileSync(
+          summary,
+          `- Bitkit evidence (${role}): wallet restore hit \`WalletRestoreErrorView\` ("SPENDING BALANCE ERROR", \`TryAgainButton\`) while waiting for \`GetStartedButton\` (failed fast without retrying).${detail}\n`,
+        );
+      }
+    }
     throw error;
   } finally {
     logger.setLevel('webdriver', 'info');

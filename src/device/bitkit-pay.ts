@@ -39,9 +39,9 @@ const POLL_INTERVAL_MS = 2_000;
 const AUTO_SHEET_GRACE_MS = 45_000;
 const PENDING_LIST_TIMEOUT_MS = 30_000;
 
-const PAYMENT_ERROR_ID_PATTERN = '^(SendError|SendErrorScreen|TransactionFailed|PaymentFailed|TryAgainButton)$';
+const PAYMENT_ERROR_ID_PATTERN = '^(SendFailure|PaymentFailedToast|TryAgainButton)$';
 const PAYMENT_SHEET_ID_PATTERN =
-  '^(GRAB|SendConfirmation|PaymentRequestConfirm|PaymentRequestPreparing|PaymentRequestDetailsPay|PaymentRequestsSheet|PaymentRequestDetailsScreen|PaymentRequestPay-.+)$';
+  '^(GRAB|SendConfirm|PaymentRequestConfirm|PaymentRequestPreparing|PaymentRequestDetailsPay|PaymentRequestsSheet|PaymentRequestDetailsScreen|PaymentRequestPay-.+)$';
 
 async function displayed(resourceId: string): Promise<boolean> {
   return elementById(resourceId)

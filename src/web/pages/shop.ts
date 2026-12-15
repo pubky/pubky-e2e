@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import type { FrameLocator, Page } from 'playwright-core';
 import { diagnosticAllFramesExcerpt, diagnosticShopExcerpt } from '../diagnostics';
 import { copyShopAuthLinkFromFrames, firstPubkyAuthHref, liveFrames, withProbeTimeout } from './auth-link';
@@ -137,10 +138,23 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
       }
       await page.waitForTimeout(500);
     }
-    if (isBitcoinConnected(await bitcoinReceivingStatus(page))) return 'already';
+    const finalStatus = await bitcoinReceivingStatus(page);
+    if (isBitcoinConnected(finalStatus)) return 'already';
     if (await frameHasApprovalLink(page)) return 'needs-approval';
     const after = await diagnosticAllFramesExcerpt(page, 1200);
     console.log(`Shop settings after Enable selling: ${after}`);
+    if (/needs attention/i.test(finalStatus)) {
+      const summary = process.env.GITHUB_STEP_SUMMARY;
+      if (summary) {
+        fs.appendFileSync(
+          summary,
+          '- Paykit/Bitkit evidence: Shop Bitcoin payment-method status (`payment-method-status-bitcoin`) showed "Needs attention" for 45s after Enable selling with no connect button or Bitkit approval link.\n',
+        );
+      }
+      throw new Error(
+        'Shop Bitcoin payment method (`payment-method-status-bitcoin`) showed "Needs attention" with no connect button or Bitkit approval link.',
+      );
+    }
     throw new Error('Shop did not connect Bitcoin and did not show a Bitkit approval link.');
   }
 
