@@ -4,20 +4,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import type { FrameLocator, Locator, Page } from 'playwright-core';
+import { clockSeconds } from '../../scripts/check-video-sync';
 import {
   detectBitkitPaymentError,
   findPaymentRequestPayId,
   newestActivityRow,
   paymentSliderReadyInXml,
+  verifyPaymentConfirmInXml,
 } from '../../src/lib/bitkit-xml';
 import {
+  markPaykitPassed,
   recordPaykitStage,
   resetPaykitLatencyForTest,
   startPaykitLatency,
   writePaykitLatencyReport,
 } from '../../src/lib/paykit-latency';
 import { orderShowsPaid, revealDigitalDeliveryText } from '../../src/web/pages/checkout';
-import { bitcoinReceivingStatus, enableShopReceiving, listingPublishBlock } from '../../src/web/pages/shop';
+import {
+  bitcoinReceivingStatus,
+  enableShopReceiving,
+  isBitcoinConnected,
+  listingPublishBlock,
+} from '../../src/web/pages/shop';
 
 type FakeNode = {
   testId?: string;
@@ -145,9 +153,9 @@ function makeFakeShopPage(root: FakeNode, url = 'https://staging.pubky.app/shop/
   } as unknown as Page;
 }
 
-describe('false-positive audit: mutation proofs', () => {
+describe('false-positive audit: fail-closed regressions', () => {
   describe('bitkit-xml newestActivityRow (real CI XML shape)', () => {
-    it('proves a stale confirmed row from a prior run satisfies found && !pending', () => {
+    it('extracts satoshi amount and detects unchanged pre-payment snapshot rows', () => {
       const staleRowXml = [
         '<hierarchy>',
         '<android.view.View resource-id="ActivityShort-0" text="">',
@@ -160,13 +168,13 @@ describe('false-positive audit: mutation proofs', () => {
         '</hierarchy>',
       ].join('');
 
-      const row = newestActivityRow(staleRowXml);
-      // notePurchaseActivity() checks only `lastRow.found && !lastRow.pending` without verifying
-      // this run's txid, pre-payment snapshot, or amount.
-      assert.equal(row.found && !row.pending, true);
+      const baseline = newestActivityRow(staleRowXml);
+      const after = newestActivityRow(staleRowXml);
+      assert.equal(after.amountSats, 1641);
+      assert.equal(after.label === baseline.label, true);
     });
 
-    it('proves a confirmed incoming deposit passes found && !pending because outgoing is ignored', () => {
+    it('rejects a confirmed incoming deposit because outgoing is false', () => {
       const incomingDepositXml = [
         '<hierarchy>',
         '<android.view.View resource-id="ActivityShort-0" text="">',
@@ -180,10 +188,10 @@ describe('false-positive audit: mutation proofs', () => {
 
       const row = newestActivityRow(incomingDepositXml);
       assert.equal(row.outgoing, false);
-      assert.equal(row.found && !row.pending, true);
+      assert.equal(row.found && row.outgoing && !row.pending, false);
     });
 
-    it('proves an unconfirmed or failed row without "Confirms in" is misclassified as confirmed', () => {
+    it('marks alternate Pending / Failed wording as pending (not confirmed)', () => {
       const alternatePendingXml = [
         '<hierarchy>',
         '<android.view.View resource-id="ActivityShort-0" text="">',
@@ -197,12 +205,12 @@ describe('false-positive audit: mutation proofs', () => {
 
       const row = newestActivityRow(alternatePendingXml);
       assert.equal(row.found, true);
-      assert.equal(row.pending, false);
+      assert.equal(row.pending, true);
     });
   });
 
   describe('bitkit-xml findPaymentRequestPayId', () => {
-    it('proves a stale wrong-amount non-shop row is still returned when the expected request is absent', () => {
+    it('returns undefined when only a stale wrong-amount non-shop row exists', () => {
       const staleOnlyXml = [
         '<hierarchy>',
         '<android.view.View resource-id="PaymentRequestRow-stale-500">',
@@ -214,10 +222,10 @@ describe('false-positive audit: mutation proofs', () => {
         '</hierarchy>',
       ].join('');
 
-      assert.equal(findPaymentRequestPayId(staleOnlyXml, 1500), 'PaymentRequestPay-stale-500');
+      assert.equal(findPaymentRequestPayId(staleOnlyXml, 1500), undefined);
     });
 
-    it('proves a prior run 1500-sat Pubky Shop request is chosen over this run when listed first', () => {
+    it('picks this run over a prior 1500-sat Pubky Shop row when orderIdPrefix is given', () => {
       const twoShopRowsXml = [
         '<hierarchy>',
         '<android.view.View resource-id="PaymentRequestRow-old-run-uuid">',
@@ -235,10 +243,13 @@ describe('false-positive audit: mutation proofs', () => {
         '</hierarchy>',
       ].join('');
 
-      assert.equal(findPaymentRequestPayId(twoShopRowsXml, 1500), 'PaymentRequestPay-old-run-uuid');
+      assert.equal(
+        findPaymentRequestPayId(twoShopRowsXml, 1500, { orderIdPrefix: '2e0735cd' }),
+        'PaymentRequestPay-this-run-uuid',
+      );
     });
 
-    it('proves amount matching can falsely match digits in the order description instead of MoneyPrimary', () => {
+    it('ignores digits in the order description and checks MoneyPrimary strictly', () => {
       const wrongAmountXml = [
         '<hierarchy>',
         '<android.view.View resource-id="PaymentRequestRow-wrong-amt">',
@@ -250,15 +261,15 @@ describe('false-positive audit: mutation proofs', () => {
         '</hierarchy>',
       ].join('');
 
-      assert.equal(findPaymentRequestPayId(wrongAmountXml, 1500), 'PaymentRequestPay-wrong-amt');
+      assert.equal(findPaymentRequestPayId(wrongAmountXml, 1500), undefined);
     });
   });
 
   describe('bitkit-xml paymentSliderReadyInXml and detectBitkitPaymentError', () => {
-    it('proves paymentSliderReadyInXml rejects loading state but ignores wrong amount and recipient', () => {
+    it('rejects loading state AND rejects wrong amount or wrong recipient on PaymentRequestConfirm', () => {
       const loadingXml =
         '<hierarchy><android.view.View resource-id="PaymentRequestConfirm"><android.view.View resource-id="GRAB" enabled="true" /></android.view.View></hierarchy>';
-      assert.equal(paymentSliderReadyInXml(loadingXml), false);
+      assert.equal(paymentSliderReadyInXml(loadingXml, 1500), false);
 
       const wrongAmountConfirmXml = [
         '<hierarchy>',
@@ -270,10 +281,11 @@ describe('false-positive audit: mutation proofs', () => {
         '</android.view.View>',
         '</hierarchy>',
       ].join('');
-      assert.equal(paymentSliderReadyInXml(wrongAmountConfirmXml), true);
+      assert.equal(paymentSliderReadyInXml(wrongAmountConfirmXml, 1500), false);
+      assert.ok(verifyPaymentConfirmInXml(wrongAmountConfirmXml, 1500));
     });
 
-    it('proves generic TryAgainButton error sheets are not flagged by detectBitkitPaymentError', () => {
+    it('flags generic TryAgainButton error sheets via detectBitkitPaymentError', () => {
       const genericErrorXml = [
         '<hierarchy>',
         '<android.widget.TextView text="Something went wrong" />',
@@ -281,12 +293,12 @@ describe('false-positive audit: mutation proofs', () => {
         '</hierarchy>',
       ].join('');
 
-      assert.equal(detectBitkitPaymentError(genericErrorXml), undefined);
+      assert.equal(detectBitkitPaymentError(genericErrorXml), 'TryAgainButton');
     });
   });
 
   describe('checkout orderShowsPaid and revealDigitalDeliveryText', () => {
-    it('proves orderShowsPaid falsely passes on a pending order containing negated status wording', async () => {
+    it('rejects a pending order containing negated status wording', async () => {
       const title = 'e2e-99999-shop';
       const page = makeFakeShopPage({
         text: '',
@@ -299,10 +311,10 @@ describe('false-positive audit: mutation proofs', () => {
       });
 
       const paid = await orderShowsPaid(page, 'https://staging.pubky.app', title, 50);
-      assert.equal(paid, true);
+      assert.equal(paid, false);
     });
 
-    it('proves orderShowsPaid falsely passes when a shared scroll-mt-24 container holds an older Paid order', async () => {
+    it('rejects a pending order inside a shared scroll-mt-24 container that also holds an older Paid order', async () => {
       const title = 'e2e-99999-shop';
       const page = makeFakeShopPage({
         text: '',
@@ -319,10 +331,10 @@ describe('false-positive audit: mutation proofs', () => {
       });
 
       const paid = await orderShowsPaid(page, 'https://staging.pubky.app', title, 50);
-      assert.equal(paid, true);
+      assert.equal(paid, false);
     });
 
-    it('proves revealDigitalDeliveryText falsely passes via frame fallback when THIS order fails to render delivery text', async () => {
+    it('rejects when THIS order card fails to render order-digital-text (no frame fallback)', async () => {
       const title = 'e2e-99999-shop';
       const page = makeFakeShopPage({
         text: '',
@@ -338,19 +350,18 @@ describe('false-positive audit: mutation proofs', () => {
             testId: 'order-card',
             text: title,
             children: [
-              // Clicking Reveal text does nothing (broken delivery on THIS run's order).
               { role: 'button', name: 'Reveal text', text: 'Reveal text', onClick: () => undefined },
             ],
           },
         ],
       });
 
-      await assert.doesNotReject(() => revealDigitalDeliveryText(page, title, 'Delivered by pubky-e2e.'));
+      await assert.rejects(() => revealDigitalDeliveryText(page, title, 'Delivered by pubky-e2e.'));
     });
   });
 
   describe('shop bitcoinReceivingStatus, enableShopReceiving, and listingPublishBlock', () => {
-    it('proves status.includes("connected") falsely treats Disconnected and Not connected as connected', async () => {
+    it('rejects Disconnected and Not connected instead of treating them as connected', async () => {
       for (const brokenLabel of ['Disconnected', 'Not connected']) {
         const page = makeFakeShopPage(
           {
@@ -363,13 +374,12 @@ describe('false-positive audit: mutation proofs', () => {
         );
 
         const status = await bitcoinReceivingStatus(page);
-        assert.equal(status.includes('connected'), true);
-        const result = await enableShopReceiving(page);
-        assert.equal(result, 'already');
+        assert.equal(isBitcoinConnected(status), false);
+        await assert.rejects(() => enableShopReceiving(page));
       }
     });
 
-    it('proves listingPublishBlock returns undefined (ready) on an unrecognised payment error', async () => {
+    it('flags unrecognised payment method errors as blocked in listingPublishBlock', async () => {
       const page = makeFakeShopPage(
         {
           text: 'Payment method unavailable — unable to publish listings.',
@@ -378,58 +388,46 @@ describe('false-positive audit: mutation proofs', () => {
       );
 
       const block = await listingPublishBlock(page);
-      assert.equal(block, undefined);
+      assert.equal(block, 'no-method');
     });
   });
 
-  describe('video sync OCR matchers and +1s clock re-read (verified against scripts/check-video-sync.ts)', () => {
+  describe('video sync OCR matchers and clock validation (verified against scripts/check-video-sync.ts)', () => {
     const syncSource = fs.readFileSync(path.resolve('scripts', 'check-video-sync.ts'), 'utf8');
 
-    it('proves the payment-slider-visible regex matches Bitkit home screen text', () => {
+    it('rejects Bitkit home screen text in payment-slider-visible matcher', () => {
       const match = /'payment-slider-visible':\s*(\/[^/]+\/[a-z]*)/.exec(syncSource);
       assert.ok(match, 'expected payment-slider-visible matcher in scripts/check-video-sync.ts');
       const regex = new RegExp(match[1].slice(1, match[1].lastIndexOf('/')), match[1].slice(match[1].lastIndexOf('/') + 1));
 
       const homeScreenOcr = 'Savings $ 0.00 Sent to Wallet2 Confirms in ±20m Send Receive';
-      assert.equal(regex.test(homeScreenOcr), true);
+      assert.equal(regex.test(homeScreenOcr), false);
+      assert.equal(regex.test('Payment Request Show Details Swipe to pay'), true);
     });
 
-    it('proves the authorize-visible regex matches unrelated Bitkit Profile/Drawer screens containing "Pubky"', () => {
+    it('rejects unrelated Bitkit Profile/Drawer screens in authorize-visible matcher', () => {
       const match = /'authorize-visible':\s*(\/[^/]+\/[a-z]*)/.exec(syncSource);
       assert.ok(match, 'expected authorize-visible matcher in scripts/check-video-sync.ts');
       const regex = new RegExp(match[1].slice(1, match[1].lastIndexOf('/')), match[1].slice(match[1].lastIndexOf('/') + 1));
 
       const profileScreenOcr = 'Pubky Profile Wallet1 Edit Profile Copy';
-      assert.equal(regex.test(profileScreenOcr), true);
+      assert.equal(regex.test(profileScreenOcr), false);
+      assert.equal(regex.test('Authorize staging.pubky.app'), true);
     });
 
-    it('proves the +1s clock re-read overwrites a genuine 5s desync right before a cut boundary', () => {
-      assert.ok(syncSource.includes('if (delta > 1 && at + 1 < duration)'));
-      // Simulated clocks: genuine 5s desync at t=148.9s, then aligned at t=149.9s after a cut/segment switch.
-      const leftAt = 8 * 60 + 10;
-      const rightAt = 8 * 60 + 15;
-      const leftAtPlus1 = 8 * 60 + 16;
-      const rightAtPlus1 = 8 * 60 + 16;
-
-      let delta = Math.abs(leftAt - rightAt);
-      if (delta > 1) {
-        const retryDelta = Math.abs(leftAtPlus1 - rightAtPlus1);
-        if (retryDelta <= 1) delta = retryDelta;
-      }
-      assert.equal(delta, 0);
+    it('removes the +1s clock re-read completely', () => {
+      assert.equal(syncSource.includes('at + 1'), false);
     });
 
-    it('proves clockSeconds regex accepts impossible OCR timestamps like 99:88:77', () => {
-      assert.ok(syncSource.includes('/(\\d{1,2}):(\\d{2}):(\\d{2})/'));
-      const match = /(\d{1,2}):(\d{2}):(\d{2})/.exec('99:88:77');
-      assert.ok(match);
-      const seconds = Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
-      assert.equal(Number.isFinite(seconds), true);
+    it('rejects impossible OCR timestamps like 99:88:77 in clockSeconds', () => {
+      assert.equal(clockSeconds('99:88:77'), undefined);
+      assert.equal(clockSeconds('24:00:00'), undefined);
+      assert.equal(clockSeconds('23:59:59'), 23 * 3600 + 59 * 60 + 59);
     });
   });
 
   describe('paykit-latency default outcome on uncaught post-payment failure', () => {
-    it('proves writePaykitLatencyReport writes outcome "passed" when a later step fails without markPaykitFailure', () => {
+    it('does not write outcome "passed" unless markPaykitPassed() was explicitly called', () => {
       resetPaykitLatencyForTest();
       const origin = 1_700_000_000_000;
       startPaykitLatency(origin);
@@ -437,9 +435,14 @@ describe('false-positive audit: mutation proofs', () => {
 
       const tmpFile = path.join(os.tmpdir(), `paykit-latency-audit-${process.pid}.json`);
       try {
-        const report = writePaykitLatencyReport(tmpFile);
-        assert.ok(report);
-        assert.equal(report.outcome, 'passed');
+        const incomplete = writePaykitLatencyReport(tmpFile);
+        assert.ok(incomplete);
+        assert.notEqual(incomplete.outcome, 'passed');
+
+        markPaykitPassed();
+        const passed = writePaykitLatencyReport(tmpFile);
+        assert.ok(passed);
+        assert.equal(passed.outcome, 'passed');
       } finally {
         fs.rmSync(tmpFile, { force: true });
         resetPaykitLatencyForTest();
