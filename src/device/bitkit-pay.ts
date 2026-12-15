@@ -1,15 +1,5 @@
 import { dragOnElement, elementById, getReceiveAddress, getTotalBalance, swipeFullScreen, tap } from '@bitkit/helpers/actions';
-import {
-  detectBitkitPaymentError,
-  findPaymentRequestPayId,
-  newestActivityRow,
-  paymentPreparingSheetVisibleInXml,
-  paymentSliderReadyInXml,
-  verifyPaymentConfirmInXml,
-  verifySendSuccessInXml,
-  xmlHasDisplayedId,
-  type ActivityRowSummary,
-} from '../lib/bitkit-xml';
+import { parseSatsText, type ActivityRowSummary } from '../lib/bitkit-xml';
 import { depositRegtestCoins, mineRegtestBlocks } from '../lib/blocktank';
 import {
   getPaykitPath,
@@ -35,7 +25,8 @@ import { logStepWarn, noteSyncMarker } from '../lib/videos';
 import { checkoutPayClickedAtMs } from '../web/pages/checkout';
 import { pressAuthorizeOnce } from './bitkit-auth';
 import { clearBitkitLogcat, saveFullPaymentLogcatSlice, savePaymentWindowLogcat } from './bitkit-log';
-import { dismissFromSource, revealWalletHome } from './bitkit-wallet';
+import { dismissOneBlockingSheet, revealWalletHome } from './bitkit-wallet';
+import { diagnosticVisiblePaymentControls } from './diagnostics';
 
 const POLL_INTERVAL_MS = 2_000;
 
@@ -48,6 +39,10 @@ const POLL_INTERVAL_MS = 2_000;
 const AUTO_SHEET_GRACE_MS = 45_000;
 const PENDING_LIST_TIMEOUT_MS = 30_000;
 
+const PAYMENT_ERROR_ID_PATTERN = '^(SendError|SendErrorScreen|TransactionFailed|PaymentFailed|TryAgainButton)$';
+const PAYMENT_SHEET_ID_PATTERN =
+  '^(GRAB|SendConfirmation|PaymentRequestConfirm|PaymentRequestPreparing|PaymentRequestDetailsPay|PaymentRequestsSheet|PaymentRequestDetailsScreen|PaymentRequestPay-.+)$';
+
 async function displayed(resourceId: string): Promise<boolean> {
   return elementById(resourceId)
     .isDisplayed()
@@ -58,6 +53,43 @@ async function clickIfDisplayed(resourceId: string): Promise<boolean> {
   if (!(await displayed(resourceId))) return false;
   await tap(resourceId);
   return true;
+}
+
+type WdioReadableElement = ReturnType<typeof elementById> | WebdriverIO.Element;
+
+async function elementTexts(root: WdioReadableElement): Promise<string[]> {
+  const el = (await root) as WebdriverIO.Element;
+  const texts: string[] = [];
+  const own = (await el.getText().catch(() => '')).trim();
+  if (own) texts.push(own);
+  try {
+    const children = await el.$$('android.widget.TextView');
+    for (const child of children) {
+      const value = (await child.getText().catch(() => '')).trim();
+      if (value) texts.push(value);
+    }
+  } catch {
+    // Ignore when element has no child TextViews or detached mid-read.
+  }
+  return texts;
+}
+
+async function readMoneySatsInElement(root: WdioReadableElement): Promise<number | undefined> {
+  const el = (await root) as WebdriverIO.Element;
+  for (const id of ['MoneyPrimary', 'MoneyText']) {
+    const money = el.$(`android=new UiSelector().resourceId("${id}")`);
+    if (await money.isDisplayed().catch(() => false)) {
+      for (const text of await elementTexts(money)) {
+        const parsed = parseSatsText(text);
+        if (parsed !== undefined) return parsed;
+      }
+    }
+  }
+  for (const text of await elementTexts(el)) {
+    const parsed = parseSatsText(text);
+    if (parsed !== undefined) return parsed;
+  }
+  return undefined;
 }
 
 async function readOnchainBalance(): Promise<number> {
@@ -152,55 +184,148 @@ function finishPaymentStep(
   recordPaymentStep(name, originMs, stepStartedAtMs, savePaymentWindowLogcat(name), extraNote);
 }
 
-function failPaymentStage(stage: string, xml: string, reason: string): never {
-  notePaymentScreenFromXml(`${stage} failed`, xml);
+async function notePaymentScreen(label: string): Promise<void> {
+  const controls = await diagnosticVisiblePaymentControls();
+  console.log(`buyer: ${new Date().toISOString()} ${label}. On screen: ${controls}.`);
+}
+
+async function failPaymentStage(stage: string, reason: string): Promise<never> {
+  await notePaymentScreen(`${stage} failed`);
   savePaymentWindowLogcat(`buyer: ${stage} failed`);
   markPaykitFailure(stage, reason);
   throw new Error(reason);
 }
 
-function failIfBitkitError(stage: string, xml: string): void {
-  const err = detectBitkitPaymentError(xml);
+async function detectPaymentErrorOnDevice(): Promise<string | undefined> {
+  const errorNode = driver.$(`android=new UiSelector().resourceIdMatches("${PAYMENT_ERROR_ID_PATTERN}")`);
+  if (!(await errorNode.isDisplayed().catch(() => false))) return undefined;
+  const rawId = (await errorNode.getAttribute('resource-id').catch(() => '')) ?? 'PaymentError';
+  const id = rawId.includes('/') ? (rawId.split('/').pop() ?? rawId) : rawId;
+  const texts = (await elementTexts(errorNode)).slice(0, 4).join(' ');
+  return texts ? `${id}: ${texts}` : id;
+}
+
+async function failIfBitkitError(stage: string): Promise<void> {
+  const err = await detectPaymentErrorOnDevice();
   if (!err) return;
-  failPaymentStage(stage, xml, `Bitkit showed a payment error during "${stage}": ${err}`);
+  await failPaymentStage(stage, `Bitkit showed a payment error during "${stage}": ${err}`);
 }
 
-function visiblePaymentControls(xml: string): string {
-  const ids = [
-    'GRAB',
-    'SendConfirmation',
-    'SendConfirmToggleDetails',
-    'PaymentRequestsBell',
-    'PaymentRequestsSheet',
-    'PaymentRequestConfirm',
-    'PaymentRequestPreparing',
-    'PaymentRequestDetailsPay',
-    'SendSuccess',
-  ];
-  const present = ids.filter((id) => xml.includes(id));
-  if (/PaymentRequestPay-/.test(xml)) present.push('PaymentRequestPay');
-  return present.length > 0 ? present.join(', ') : 'none';
+async function isPaymentRequestVisibleOnDevice(): Promise<boolean> {
+  return driver
+    .$(`android=new UiSelector().resourceIdMatches("${PAYMENT_SHEET_ID_PATTERN}")`)
+    .isDisplayed()
+    .catch(() => false);
 }
 
-function notePaymentScreenFromXml(label: string, xml: string): void {
-  console.log(`buyer: ${new Date().toISOString()} ${label}. On screen: ${visiblePaymentControls(xml)}.`);
+async function isPreparingSheetVisibleOnDevice(): Promise<boolean> {
+  return (await displayed('PaymentRequestPreparing')) || (await displayed('PaymentRequestConfirm'));
 }
 
-function xmlHasId(xml: string, id: string): boolean {
-  return xmlHasDisplayedId(xml, id);
+async function findMatchingPayButtonIdOnDevice(
+  expectedSats: number,
+  orderIdPrefix?: string,
+): Promise<string | undefined> {
+  let rows: Awaited<ReturnType<typeof driver.$$>>;
+  try {
+    rows = await driver.$$('android=new UiSelector().resourceIdMatches("^PaymentRequestRow-.+$")');
+  } catch {
+    return undefined;
+  }
+  for (const row of rows) {
+    const rawId = (await row.getAttribute('resource-id').catch(() => '')) ?? '';
+    const rowId = rawId.includes('/') ? (rawId.split('/').pop() ?? rawId) : rawId;
+    if (!rowId.startsWith('PaymentRequestRow-')) continue;
+    const uuid = rowId.slice('PaymentRequestRow-'.length);
+    const payId = `PaymentRequestPay-${uuid}`;
+    const payBtn = row.$(`android=new UiSelector().resourceId("${payId}")`);
+    if (!(await payBtn.isDisplayed().catch(() => false))) continue;
+    const texts = await elementTexts(row);
+    const joined = texts.join(' ');
+    if (!/pubky shop/i.test(joined)) continue;
+    if (orderIdPrefix && !joined.toLowerCase().includes(orderIdPrefix.toLowerCase())) continue;
+    const moneyNode = row.$('android=new UiSelector().resourceId("MoneyPrimary")');
+    if (!(await moneyNode.isDisplayed().catch(() => false))) continue;
+    const moneySats = await readMoneySatsInElement(moneyNode);
+    if (moneySats !== expectedSats) continue;
+    return payId;
+  }
+  return undefined;
 }
 
-function paymentRequestVisibleInXml(xml: string): boolean {
-  return (
-    xmlHasDisplayedId(xml, 'GRAB') ||
-    xmlHasDisplayedId(xml, 'SendConfirmation') ||
-    xmlHasDisplayedId(xml, 'PaymentRequestConfirm') ||
-    xmlHasDisplayedId(xml, 'PaymentRequestPreparing') ||
-    xmlHasDisplayedId(xml, 'PaymentRequestDetailsPay') ||
-    xmlHasDisplayedId(xml, 'PaymentRequestsSheet') ||
-    xmlHasDisplayedId(xml, 'PaymentRequestDetailsScreen') ||
-    /<[^<>]+\bresource-id="PaymentRequestPay-[^"]+"[^<>]*\bdisplayed="true"/.test(xml)
-  );
+async function verifyPaymentConfirmOnDevice(
+  expectedSats: number,
+  orderIdPrefix?: string,
+): Promise<string | undefined> {
+  if (!(await displayed('PaymentRequestConfirm'))) return undefined;
+  const amountNode = elementById('ReviewAmount-primary');
+  const amountSats = (await amountNode.isDisplayed().catch(() => false))
+    ? await readMoneySatsInElement(amountNode)
+    : undefined;
+  if (amountSats !== expectedSats) {
+    return `PaymentRequestConfirm ReviewAmount-primary was ${amountSats ?? 'unreadable'} sats, expected ${expectedSats} sats.`;
+  }
+  const forNode = elementById('PaymentRequestFor');
+  const requestFor = (await forNode.isDisplayed().catch(() => false))
+    ? (await elementTexts(forNode)).join(' ').replace(/\s+/g, ' ').trim()
+    : '';
+  if (!/pubky shop/i.test(requestFor)) {
+    return `PaymentRequestConfirm PaymentRequestFor was "${requestFor || 'missing'}", expected Pubky Shop.`;
+  }
+  if (orderIdPrefix && !requestFor.toLowerCase().includes(orderIdPrefix.toLowerCase())) {
+    return `PaymentRequestConfirm PaymentRequestFor was "${requestFor}", expected order prefix "${orderIdPrefix}".`;
+  }
+  return undefined;
+}
+
+async function isPaymentSliderReadyOnDevice(
+  expectedSats: number,
+  orderIdPrefix?: string,
+): Promise<boolean> {
+  if (!(await grabReady())) return false;
+  if (await displayed('PaymentRequestConfirm')) {
+    if (!(await displayed('SendConfirmToggleDetails'))) return false;
+    const mismatch = await verifyPaymentConfirmOnDevice(expectedSats, orderIdPrefix);
+    if (mismatch) return false;
+  }
+  return true;
+}
+
+async function verifySendSuccessOnDevice(expectedSats: number): Promise<string | undefined> {
+  const success = elementById('SendSuccess');
+  if (!(await success.isDisplayed().catch(() => false))) {
+    return 'SendSuccess is not displayed.';
+  }
+  const amountSats = await readMoneySatsInElement(success);
+  if (amountSats !== undefined && amountSats < expectedSats) {
+    return `SendSuccess displayed ${amountSats} sats, below expected ${expectedSats} sats.`;
+  }
+  return undefined;
+}
+
+async function readNewestActivityRowOnDevice(): Promise<ActivityRowSummary> {
+  const row = elementById('ActivityShort-0');
+  if (!(await row.isDisplayed().catch(() => false))) {
+    return { found: false, pending: false, failed: false, outgoing: false, label: '' };
+  }
+  const texts = await elementTexts(row);
+  const label = texts.join(' ').replace(/\s+/g, ' ').trim();
+  const failed = /\b(failed|rejected|error)\b/i.test(label);
+  const pending = /\b(confirms in|pending|unconfirmed|confirming)\b/i.test(label) || failed;
+  const outgoing = /\bsent\b/i.test(label) || /(?:^|\s)-\s*\d/.test(label);
+  let amountSats = await readMoneySatsInElement(row);
+  if (amountSats === undefined) {
+    for (let index = 0; index < texts.length; index += 1) {
+      if (texts[index] === '-' || texts[index] === '+') {
+        const next = texts[index + 1];
+        if (next) {
+          amountSats = parseSatsText(next);
+          if (amountSats !== undefined) break;
+        }
+      }
+    }
+  }
+  return { found: true, pending, failed, outgoing, label, amountSats };
 }
 
 export type CompleteBitkitPaymentOptions = {
@@ -211,8 +336,7 @@ let prePaymentActivitySnapshot: ActivityRowSummary | undefined;
 
 /** Captures ActivityShort-0 before Pay so notePurchaseActivity cannot pass on a stale row from an earlier run. */
 export async function snapshotActivityBeforePayment(): Promise<ActivityRowSummary> {
-  const xml = await screenXml();
-  const row = newestActivityRow(xml);
+  const row = await readNewestActivityRowOnDevice();
   prePaymentActivitySnapshot = row.found ? row : undefined;
   return row;
 }
@@ -220,15 +344,6 @@ export async function snapshotActivityBeforePayment(): Promise<ActivityRowSummar
 /**
  * Waits patiently for the shop's Paykit payment request and completes it with one
  * deliberate interaction per step and zero retries.
- *
- * Path:
- * 1. Wait for auto-presented sheet OR PaymentRequestsBell (records "payment request received").
- * 2. If auto-sheet is shown (or appears within AUTO_SHEET_GRACE_MS), proceed directly (path=auto-sheet).
- * 3. Else tap PaymentRequestsBell ONCE -> pending list -> tap matching PaymentRequestPay ONCE (path=bell).
- * 4. Wait patiently for SendConfirmation / enabled GRAB (no reopen/re-tap; fail naming stage on timeout).
- * 5. Verify ReviewAmount-primary & PaymentRequestFor, wait for GRAB to settle, perform ONE slide,
- *    then wait patiently for SendSuccess and verify the sent amount.
- * Genuine Bitkit error screens fail fast immediately.
  */
 export async function completeBitkitPayment(
   expectedSats: number,
@@ -237,9 +352,8 @@ export async function completeBitkitPayment(
   const origin = checkoutOrigin();
   startPaykitLatency(origin);
   clearBitkitLogcat();
-  const initialXml = await screenXml();
   if (!prePaymentActivitySnapshot) {
-    const row = newestActivityRow(initialXml);
+    const row = await readNewestActivityRowOnDevice();
     if (row.found) prePaymentActivitySnapshot = row;
   }
   console.log(`buyer: ${new Date().toISOString()} waiting for the payment request (sheet or PaymentRequestsBell). No refresh gesture or retry is used.`);
@@ -265,20 +379,19 @@ async function completeBitkitPaymentStages(
   let receivedVia: 'auto-sheet' | 'bell' | undefined;
 
   while (Date.now() < receiveDeadline) {
-    const xml = await screenXml();
-    failIfBitkitError('payment request received', xml);
-    if (paymentRequestVisibleInXml(xml)) {
+    await failIfBitkitError('payment request received');
+    if (await isPaymentRequestVisibleOnDevice()) {
       receivedVia = 'auto-sheet';
       setPaykitPath('auto-sheet');
       const now = Date.now();
-      if (paymentPreparingSheetVisibleInXml(xml)) {
+      if (await isPreparingSheetVisibleOnDevice()) {
         notePaykitPreparingSheetVisible(now);
       }
       recordPaykitStage('payment request received', origin, now, 'path=auto-sheet');
       finishPaymentStep('buyer: payment request received', origin, receiveStarted, 'path=auto-sheet');
       break;
     }
-    if (xmlHasId(xml, 'PaymentRequestsBell') && (await displayed('PaymentRequestsBell'))) {
+    if (await displayed('PaymentRequestsBell')) {
       receivedVia = 'bell';
       const now = Date.now();
       notePaykitBellVisible(now);
@@ -288,21 +401,20 @@ async function completeBitkitPaymentStages(
     }
     if (Date.now() >= nextNote) {
       nextNote = Date.now() + 30_000;
-      notePaymentScreenFromXml('still waiting for payment request (sheet or bell)', xml);
+      await notePaymentScreen('still waiting for payment request (sheet or bell)');
     }
-    if (xmlHasId(xml, 'PubkyAuthAuthorize') && (await displayed('PubkyAuthAuthorize'))) {
+    if (await displayed('PubkyAuthAuthorize')) {
       await pressAuthorizeOnce();
       continue;
     }
-    const sheet = await dismissFromSource(xml);
+    const sheet = await dismissOneBlockingSheet();
     if (sheet) console.log(`buyer: a sheet was covering the payment: ${sheet}`);
     await driver.pause(POLL_INTERVAL_MS);
   }
   if (!receivedVia) {
     const waitedSec = Math.ceil((Date.now() - receiveStarted) / 1000);
-    failPaymentStage(
+    await failPaymentStage(
       'payment request received',
-      await screenXml(),
       `Stage "payment request received" timed out after ${waitedSec}s: neither auto-sheet nor PaymentRequestsBell appeared.`,
     );
   }
@@ -313,13 +425,12 @@ async function completeBitkitPaymentStages(
     const graceDeadline = tapStarted + AUTO_SHEET_GRACE_MS;
     let autoSheetAppeared = false;
     while (Date.now() < graceDeadline) {
-      const xml = await screenXml();
-      failIfBitkitError('payment request tap', xml);
-      if (paymentRequestVisibleInXml(xml)) {
+      await failIfBitkitError('payment request tap');
+      if (await isPaymentRequestVisibleOnDevice()) {
         autoSheetAppeared = true;
         setPaykitPath('auto-sheet');
         const now = Date.now();
-        if (paymentPreparingSheetVisibleInXml(xml)) {
+        if (await isPreparingSheetVisibleOnDevice()) {
           notePaykitPreparingSheetVisible(now);
         }
         recordPaykitStage('payment request tap', tapStarted, now, 'path=auto-sheet (sheet appeared after bell)');
@@ -340,9 +451,8 @@ async function completeBitkitPaymentStages(
       const listDeadline = Date.now() + PENDING_LIST_TIMEOUT_MS;
       let tappedPayId: string | undefined;
       while (Date.now() < listDeadline) {
-        const xml = await screenXml();
-        failIfBitkitError('payment request tap', xml);
-        const payId = findPaymentRequestPayId(xml, expectedSats, { orderIdPrefix: options?.orderIdPrefix });
+        await failIfBitkitError('payment request tap');
+        const payId = await findMatchingPayButtonIdOnDevice(expectedSats, options?.orderIdPrefix);
         if (payId && (await displayed(payId))) {
           await tap(payId);
           notePaykitPayTap(Date.now());
@@ -354,9 +464,8 @@ async function completeBitkitPaymentStages(
       }
       if (!tappedPayId) {
         const waitedSec = Math.ceil((Date.now() - tapStarted) / 1000);
-        failPaymentStage(
+        await failPaymentStage(
           'payment request tap',
-          await screenXml(),
           `Stage "payment request tap" (path=bell) timed out after ${waitedSec}s: PaymentRequestPay button did not appear after tapping PaymentRequestsBell.`,
         );
       }
@@ -382,22 +491,19 @@ async function completeBitkitPaymentStages(
   let loggedPreparingSheet = false;
 
   while (Date.now() < sliderDeadline) {
-    const xml = await screenXml();
-    failIfBitkitError('SendConfirmation shown', xml);
-    if (paymentPreparingSheetVisibleInXml(xml)) {
+    await failIfBitkitError('SendConfirmation shown');
+    if (await isPreparingSheetVisibleOnDevice()) {
       const seenAt = Date.now();
       notePaykitPreparingSheetVisible(seenAt);
       if (!loggedPreparingSheet) {
         loggedPreparingSheet = true;
-        console.log(
-          `buyer: ${new Date(seenAt).toISOString()} preparing sheet visible (path=${deliveryPath}). On screen: ${visiblePaymentControls(xml)}.`,
-        );
+        await notePaymentScreen(`preparing sheet visible (path=${deliveryPath})`);
       }
     }
-    if (paymentSliderReadyInXml(xml, expectedSats, options?.orderIdPrefix) && (await grabReady())) {
-      const mismatch = verifyPaymentConfirmInXml(xml, expectedSats, options?.orderIdPrefix);
+    if (await isPaymentSliderReadyOnDevice(expectedSats, options?.orderIdPrefix)) {
+      const mismatch = await verifyPaymentConfirmOnDevice(expectedSats, options?.orderIdPrefix);
       if (mismatch) {
-        failPaymentStage('SendConfirmation shown', xml, mismatch);
+        await failPaymentStage('SendConfirmation shown', mismatch);
       }
       const now = Date.now();
       notePaykitPreparingSheetVisible(now);
@@ -409,32 +515,31 @@ async function completeBitkitPaymentStages(
     }
     if (Date.now() >= nextSliderNote) {
       nextSliderNote = Date.now() + 30_000;
-      notePaymentScreenFromXml(`waiting for SendConfirmation/GRAB (path=${deliveryPath})`, xml);
+      await notePaymentScreen(`waiting for SendConfirmation/GRAB (path=${deliveryPath})`);
     }
-    if (!tappedContinue && xmlHasId(xml, 'ContinueAmount') && (await displayed('ContinueAmount'))) {
+    if (!tappedContinue && (await displayed('ContinueAmount'))) {
       await tap('ContinueAmount');
       tappedContinue = true;
       await driver.pause(500);
       continue;
     }
-    if (!tappedDetailsPay && xmlHasId(xml, 'PaymentRequestDetailsPay') && (await displayed('PaymentRequestDetailsPay'))) {
+    if (!tappedDetailsPay && (await displayed('PaymentRequestDetailsPay'))) {
       await tap('PaymentRequestDetailsPay');
       tappedDetailsPay = true;
       console.log(`buyer: tapped PaymentRequestDetailsPay once (path=${deliveryPath}).`);
       await driver.pause(800);
       continue;
     }
-    const sheet = await dismissFromSource(xml);
+    const sheet = await dismissOneBlockingSheet();
     if (sheet) console.log(`buyer: a sheet was covering the payment: ${sheet}`);
     await driver.pause(POLL_INTERVAL_MS);
   }
   if (!sliderReady) {
-    const xml = await screenXml();
     const waitedSec = Math.ceil((Date.now() - sliderStarted) / 1000);
-    failPaymentStage(
+    const controls = await diagnosticVisiblePaymentControls();
+    await failPaymentStage(
       'SendConfirmation shown',
-      xml,
-      `Stage "SendConfirmation shown" (path=${deliveryPath}) timed out after ${waitedSec}s: GRAB slider did not become active. On screen: ${visiblePaymentControls(xml)}.`,
+      `Stage "SendConfirmation shown" (path=${deliveryPath}) timed out after ${waitedSec}s: GRAB slider did not become active. On screen: ${controls}.`,
     );
   }
 
@@ -455,12 +560,11 @@ async function completeBitkitPaymentStages(
   const successDeadline = successStarted + successTimeoutMs;
   let nextSuccessNote = successStarted + 30_000;
   while (Date.now() < successDeadline) {
-    const xml = await screenXml();
-    failIfBitkitError('payment sent', xml);
-    if (xmlHasDisplayedId(xml, 'SendSuccess') || (await displayed('SendSuccess'))) {
-      const successError = verifySendSuccessInXml(xml, expectedSats);
-      if (successError && xmlHasDisplayedId(xml, 'SendSuccess')) {
-        failPaymentStage('payment sent', xml, successError);
+    await failIfBitkitError('payment sent');
+    if (await displayed('SendSuccess')) {
+      const successError = await verifySendSuccessOnDevice(expectedSats);
+      if (successError) {
+        await failPaymentStage('payment sent', successError);
       }
       const now = Date.now();
       notePaykitSendSuccess(now);
@@ -471,33 +575,24 @@ async function completeBitkitPaymentStages(
     }
     if (Date.now() >= nextSuccessNote) {
       nextSuccessNote = Date.now() + 30_000;
-      notePaymentScreenFromXml(`waiting for SendSuccess (path=${deliveryPath})`, xml);
+      await notePaymentScreen(`waiting for SendSuccess (path=${deliveryPath})`);
     }
     await driver.pause(1_500);
   }
-  const finalXml = await screenXml();
   const waitedSec = Math.ceil((Date.now() - successStarted) / 1000);
-  failPaymentStage(
+  const controls = await diagnosticVisiblePaymentControls();
+  await failPaymentStage(
     'payment sent',
-    finalXml,
-    `Stage "payment sent" (path=${deliveryPath}) timed out after ${waitedSec}s: SendSuccess did not appear after sliding GRAB. On screen: ${visiblePaymentControls(finalXml)}.`,
+    `Stage "payment sent" (path=${deliveryPath}) timed out after ${waitedSec}s: SendSuccess did not appear after sliding GRAB. On screen: ${controls}.`,
   );
-}
-
-async function screenXml(): Promise<string> {
-  try {
-    return await driver.getPageSource();
-  } catch {
-    return '';
-  }
 }
 
 const ACTIVITY_CHECK_MS = 90_000;
 const REGTEST_MINE_INTERVAL_MS = 15_000;
 
 /** The wallet home is back at the balance and the activity list, not the widgets below them. */
-function homeShowsActivityListInXml(xml: string): boolean {
-  return xml.includes('resource-id="ActivityShort-0"') && xml.includes('TotalBalance');
+async function homeShowsActivityListOnDevice(): Promise<boolean> {
+  return (await displayed('ActivityShort-0')) && (await displayed('TotalBalance-primary'));
 }
 
 /**
@@ -508,7 +603,7 @@ function homeShowsActivityListInXml(xml: string): boolean {
 async function scrollHomeToActivity(deadline: number): Promise<void> {
   if (await displayed('Close')) await tap('Close');
   for (let attempt = 0; attempt < 8 && Date.now() < deadline; attempt += 1) {
-    if (homeShowsActivityListInXml(await screenXml())) return;
+    if (await homeShowsActivityListOnDevice()) return;
     console.log('buyer: the home is below the activity list. Scrolling back to the top.');
     await swipeFullScreen('down', { downStartYPercent: 0.3, downEndYPercent: 0.78 });
     await driver.pause(500);
@@ -536,7 +631,7 @@ export async function notePurchaseActivity(
 
   let lastRow: ActivityRowSummary = { found: false, pending: false, failed: false, outgoing: false, label: '' };
   while (Date.now() < deadline) {
-    lastRow = newestActivityRow(await screenXml());
+    lastRow = await readNewestActivityRowOnDevice();
     const isNewRow = !baseline || !baseline.found || lastRow.label !== baseline.label;
     if (lastRow.found && isNewRow && lastRow.failed) {
       throw new Error(`Buyer outgoing transaction failed in Bitkit activity: ${lastRow.label}`);
@@ -561,15 +656,9 @@ export async function notePurchaseActivity(
   if (lastRow.found) {
     recordPaymentStep('buyer: tx unconfirmed', origin, started, savePaymentWindowLogcat('buyer: tx unconfirmed'));
     const detail = lastRow.label ? ` Row said: ${lastRow.label}.` : '';
-    const reason = baseline && lastRow.label === baseline.label
-      ? `ActivityShort-0 still shows the pre-payment row after ${ACTIVITY_CHECK_MS / 1000}s.${detail}`
-      : !lastRow.outgoing
-        ? `ActivityShort-0 is not an outgoing payment after ${ACTIVITY_CHECK_MS / 1000}s.${detail}`
-        : lastRow.amountSats === undefined || lastRow.amountSats < expectedSats
-          ? `ActivityShort-0 amount (${lastRow.amountSats ?? 'unreadable'} sats) is below ${expectedSats} sats.${detail}`
-          : `ActivityShort-0 did not confirm within ${ACTIVITY_CHECK_MS / 1000}s.${detail}`;
-    throw new Error(reason);
+    throw new Error(
+      `Buyer outgoing transaction did not confirm with at least ${expectedSats} sats within 90s.${detail}`,
+    );
   }
-  recordPaymentStep('buyer: tx missing', origin, started, savePaymentWindowLogcat('buyer: tx missing'));
-  throw new Error(`ActivityShort-0 was not in view after ${ACTIVITY_CHECK_MS / 1000}s.`);
+  throw new Error('ActivityShort-0 was not visible in Bitkit after payment, so the outgoing transaction could not be verified.');
 }

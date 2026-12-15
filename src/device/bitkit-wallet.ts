@@ -3,6 +3,7 @@ import path from 'node:path';
 import logger from '@wdio/logger';
 import { elementById, restoreWallet, swipeFullScreen } from '@bitkit/helpers/actions';
 import { clearBitkitLogcat, readBitkitLogcat, scrubBitkitLog } from './bitkit-log';
+import { diagnosticVisibleRestoreControls } from './diagnostics';
 import {
   isAndroidRecording,
   markRedaction,
@@ -30,17 +31,8 @@ const SHEET_SWIPES = ['QuickpayIntro-button', 'BackupIntroViewDescription'] as c
 const RESTORE_LOG =
   /vss|ldk|electrum|electrs|spark|breez|firebase|spending balance|channel|restore|GetStarted|MoveToSpark/i;
 
-function sourceHas(xml: string, id: string): boolean {
-  return xml.includes(`resource-id="${id}"`) || xml.includes(`content-desc="${id}"`);
-}
-
-async function pageSource(): Promise<string> {
-  try {
-    return await driver.getPageSource();
-  } catch {
-    return '';
-  }
-}
+const SHEET_CLICK_PATTERN = `^(${SHEET_CLICKS.join('|')})$`;
+const SHEET_SWIPE_PATTERN = `^(${SHEET_SWIPES.join('|')})$`;
 
 async function shown(id: string): Promise<boolean> {
   try {
@@ -50,12 +42,39 @@ async function shown(id: string): Promise<boolean> {
   }
 }
 
+async function matchingControlId(pattern: string): Promise<string | undefined> {
+  try {
+    const el = driver.$(`android=new UiSelector().resourceIdMatches("${pattern}")`);
+    if (!(await el.isDisplayed())) return undefined;
+    const raw = (await el.getAttribute('resource-id')) ?? '';
+    return raw.includes('/') ? (raw.split('/').pop() ?? raw) : raw;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Closes one sheet that is covering the wallet, then returns its id.
- * The page source narrows the candidates. A control is only tapped when it is actually displayed.
+ * Closes one non-error intro/info sheet covering the wallet using direct resource-id
+ * element locators (no page-source XML scan), then returns its id.
  */
 export async function dismissOneBlockingSheet(): Promise<string | undefined> {
-  return dismissFromSource(await pageSource());
+  const clickId = await matchingControlId(SHEET_CLICK_PATTERN);
+  if (clickId) {
+    if (clickId === 'ReceivedTransactionButton') {
+      await dismissReceivedBitcoinSheet();
+      return clickId;
+    }
+    await elementById(clickId).click();
+    console.log(`Bitkit sheet dismissed: ${clickId}`);
+    return clickId;
+  }
+  const swipeId = await matchingControlId(SHEET_SWIPE_PATTERN);
+  if (swipeId) {
+    await swipeFullScreen('down');
+    console.log(`Bitkit sheet swiped away: ${swipeId}`);
+    return swipeId;
+  }
+  return undefined;
 }
 
 async function homeShown(): Promise<boolean> {
@@ -67,33 +86,20 @@ export async function revealWalletHome(timeoutMs = 20_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (await homeShown()) return true;
-    const dismissed = await dismissFromSource(await pageSource());
+    const dismissed = await dismissOneBlockingSheet();
     if (!dismissed) await driver.pause(400);
   }
   return homeShown();
-}
-
-function moneyTexts(xml: string): string[] {
-  const found: string[] = [];
-  for (const match of xml.matchAll(/text="([^"]+)"[^>]*resource-id="MoneyText"/g)) {
-    if (match[1]) found.push(match[1]);
-  }
-  return found;
 }
 
 /**
  * Records a Received Bitcoin sheet. Bitkit shows it for a mempool receive whose seen flag
  * was not restored. Confirmed receives should stay silent, so the warning says which it looked like.
  */
-export function warnReceivedBitcoinSheet(before: string, after: string): void {
+export function warnReceivedBitcoinSheet(amount = 'unknown', looked = 'not checked'): void {
   const flagged = globalThis as { __pubkyReceivedSheetWarned?: boolean };
   if (flagged.__pubkyReceivedSheetWarned) return;
   flagged.__pubkyReceivedSheetWarned = true;
-  const amounts = moneyTexts(before);
-  const amount = amounts.length > 0 ? amounts.join(' / ') : 'unknown';
-  const confirms = /confirms in/i.test(before) || /confirms in/i.test(after);
-  const activity = /ActivityShort|ActivitySavings/.test(before) || /ActivityShort|ActivitySavings/.test(after);
-  const looked = confirms ? 'showed Confirms in' : activity ? 'did not show Confirms in' : 'was not in the tree';
   const line = `Received Bitcoin sheet during restore. Amount ${amount}. Activity row ${looked}.`;
   console.log(`::warning title=Received Bitcoin sheet::${line}`);
   const summary = process.env.GITHUB_STEP_SUMMARY;
@@ -106,47 +112,17 @@ export function warnReceivedBitcoinSheet(before: string, after: string): void {
 (globalThis as { __pubkyWarnReceivedBitcoinSheet?: typeof warnReceivedBitcoinSheet }).__pubkyWarnReceivedBitcoinSheet =
   warnReceivedBitcoinSheet;
 
-async function dismissReceivedBitcoinSheet(before: string): Promise<void> {
+async function dismissReceivedBitcoinSheet(): Promise<void> {
+  const amount = await elementById('MoneyText').getText().catch(() => 'unknown');
   await elementById('ReceivedTransactionButton').click();
   await driver.pause(600);
-  warnReceivedBitcoinSheet(before, await pageSource());
+  const hasActivity = await shown('ActivityShort-0');
+  warnReceivedBitcoinSheet(amount || 'unknown', hasActivity ? 'present' : 'not visible');
   console.log('Bitkit sheet dismissed: ReceivedTransactionButton');
 }
 
-export async function dismissFromSource(xml: string): Promise<string | undefined> {
-  for (const id of SHEET_CLICKS) {
-    if (!sourceHas(xml, id) || !(await shown(id))) continue;
-    if (id === 'ReceivedTransactionButton') {
-      await dismissReceivedBitcoinSheet(xml);
-      return id;
-    }
-    await elementById(id).click();
-    console.log(`Bitkit sheet dismissed: ${id}`);
-    return id;
-  }
-  for (const id of SHEET_SWIPES) {
-    if (!sourceHas(xml, id) || !(await shown(id))) continue;
-    await swipeFullScreen('down');
-    console.log(`Bitkit sheet swiped away: ${id}`);
-    return id;
-  }
-  return undefined;
-}
-
-function listedIds(xml: string): string[] {
-  const found = new Set<string>();
-  for (const match of xml.matchAll(/(?:resource-id|content-desc)="([^"]+)"/g)) {
-    const raw = match[1] ?? '';
-    const id = raw.includes('/') ? (raw.split('/').pop() ?? raw) : raw;
-    if (!id || id.startsWith('android:') || id.length > 80) continue;
-    if (/seed|mnemonic|word|priv/i.test(id)) continue;
-    found.add(id);
-  }
-  return [...found].slice(0, 30);
-}
-
 async function visibleControls(): Promise<string[]> {
-  return listedIds(await pageSource());
+  return diagnosticVisibleRestoreControls();
 }
 
 /**
