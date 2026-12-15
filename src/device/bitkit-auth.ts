@@ -11,8 +11,8 @@ import {
 import { clearBitkitLogcat, saveAuthWindowLogcat } from './bitkit-log';
 import { noteAuthDuration, noteSyncMarker } from '../lib/videos';
 
-/** Staging can sit on Authorizing for a minute and still succeed. */
-const AUTH_TIMEOUT_MS = 180_000;
+/** Staging can sit on Authorizing for over two minutes during identity republishing and still succeed. */
+const AUTH_TIMEOUT_MS = 240_000;
 
 type AuthWatch = {
   startedAt: number;
@@ -256,8 +256,9 @@ async function waitForApprovalResult(profileName: string): Promise<'new-signup' 
     if (!authWatch?.recorded) commitAuthDuration(Date.now() - started);
     return kind;
   }
+  saveAuthWindowLogcat(authWatch?.journey ?? 'pubky');
   throw new Error(
-    'Bitkit stayed on Authorizing after the approval was sent. The relay did not confirm the sign-in within 180s.',
+    `Bitkit stayed on Authorizing after the approval was sent. The relay did not confirm the sign-in within ${Math.round(AUTH_TIMEOUT_MS / 1000)}s.`,
   );
 }
 
