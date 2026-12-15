@@ -54,17 +54,18 @@ function frameAt(video: string, seconds: number, crop: string, whitelist = false
 }
 
 /**
- * Reads the drawn UTC clock at an exact timestamp using three crop/scale passes on
- * the same frame and returns the majority reading (never sampling a later timestamp).
+ * Reads the drawn UTC clock at an exact timestamp using three tight crop/scale passes
+ * on the same frame and returns the majority reading (never sampling a later timestamp).
+ * Crops stay inside the bottom-right clock box so neither the left caption nor the
+ * Android home-indicator bar contaminates OCR.
  */
-function readClock(video: string, seconds: number, x: number, y: number): number | undefined {
-  const baseX = Math.max(0, x);
-  const baseY = Math.max(0, y);
+function readClock(video: string, seconds: number, panelRight: number, height: number): number | undefined {
+  const y = Math.max(0, height - 44);
   const readings: number[] = [];
   const passes: Array<{ crop: string; whitelist: boolean; strict: boolean }> = [
-    { crop: `crop=220:56:${baseX}:${baseY},scale=660:168:flags=neighbor,format=gray,negate`, whitelist: true, strict: true },
-    { crop: `crop=150:56:${Math.max(0, x + 70)}:${baseY},scale=450:168:flags=neighbor,format=gray,negate`, whitelist: true, strict: true },
-    { crop: `crop=220:56:${baseX}:${baseY},scale=440:112:flags=lanczos,format=gray,negate`, whitelist: false, strict: false },
+    { crop: `crop=145:34:${Math.max(0, panelRight - 145)}:${y},scale=435:102:flags=neighbor,format=gray,negate`, whitelist: true, strict: true },
+    { crop: `crop=152:36:${Math.max(0, panelRight - 152)}:${Math.max(0, height - 45)},scale=456:108:flags=neighbor,format=gray,negate`, whitelist: true, strict: true },
+    { crop: `crop=145:34:${Math.max(0, panelRight - 145)}:${y},scale=435:102:flags=lanczos,format=gray,negate`, whitelist: false, strict: false },
   ];
   for (const pass of passes) {
     const value = clockSeconds(frameAt(video, seconds, pass.crop, pass.whitelist), pass.strict);
@@ -111,11 +112,10 @@ function checkVideo(video: string, timeline: Timeline): string[] {
   if (duration === undefined) {
     return [`${path.basename(video)} has no duration, so its clocks were not checked.`];
   }
-  const y = height - 58;
   for (const ratio of [0.2, 0.55, 0.85]) {
     const at = Math.max(0.4, duration * ratio);
-    const left = readClock(video, at, leftWidth - 230, y);
-    const right = readClock(video, at, leftWidth + rightWidth - 230, y);
+    const left = readClock(video, at, leftWidth, height);
+    const right = readClock(video, at, leftWidth + rightWidth, height);
     if (left === undefined || right === undefined) {
       failures.push(`${path.basename(video)}: could not read both clocks at ${at.toFixed(1)}s.`);
       continue;

@@ -4,11 +4,10 @@ import path from 'node:path';
 
 /**
  * Puts the browser and Bitkit recordings on one wall clock.
- * A cut removes that same interval from both halves. Screenrecord's file is often
- * shorter than the time from the start call to the stop call; the missing time is
- * at the start, so the Android track is anchored to the moment it stops.
- * A hole later in the file (screenrecord dropping frames while Bitkit restarts)
- * is held as the last frame, so the frames after the hole stay on the wall clock.
+ * A cut removes that same interval from both halves. VFR recordings (screenrecord
+ * and Playwright webm) stop emitting frames whenever the screen goes static at the
+ * end of a test, so a shorter file is anchored to startedAtMs and its final frame
+ * is held across the static tail by tpad=stop_mode=clone.
  */
 
 export type WallCut = { startMs: number; endMs: number; label: string };
@@ -76,7 +75,11 @@ export function probeSize(file: string): { width: number; height: number } | und
   return { width: Number(match[1]), height: Number(match[2]) };
 }
 
-/** Missing file time is treated as a late first frame, because that is what the seller video showed. */
+/**
+ * Anchors a recording to startedAtMs. VFR recordings stop writing frames when the
+ * screen goes static at the end of a test, so shorter files keep startMs = startedAtMs
+ * and let renderTimeline's tpad=stop_mode=clone hold the last frame through endedAtMs.
+ */
 export function anchorSource(source: MediaSource, mediaMs: number): Anchored {
   const started = source.startedAtMs;
   const ended = source.endedAtMs;
@@ -87,8 +90,7 @@ export function anchorSource(source: MediaSource, mediaMs: number): Anchored {
   if (mediaMs + 500 >= wallMs) {
     return { ...source, startMs: started, endMs: ended, mediaMs, lagMs: 0, stretch: wallMs / mediaMs };
   }
-  const startMs = ended - mediaMs;
-  return { ...source, startMs, endMs: ended, mediaMs, lagMs: startMs - started, stretch: 1 };
+  return { ...source, startMs: started, endMs: ended, mediaMs, lagMs: 0, stretch: 1 };
 }
 
 export function mergeCuts(cuts: WallCut[]): WallCut[] {

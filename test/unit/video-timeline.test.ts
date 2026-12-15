@@ -24,11 +24,11 @@ describe('video-timeline', () => {
     ]);
   });
 
-  it('anchors late first frames to endedAtMs', () => {
+  it('anchors short VFR recordings to startedAtMs so static tail frames do not shift earlier events', () => {
     const anchored = anchorSource({ file: 'a.mp4', startedAtMs: 10_000, endedAtMs: 30_000 }, 15_000);
-    assert.equal(anchored.startMs, 15_000);
+    assert.equal(anchored.startMs, 10_000);
     assert.equal(anchored.endMs, 30_000);
-    assert.equal(anchored.lagMs, 5_000);
+    assert.equal(anchored.lagMs, 0);
     assert.equal(anchored.stretch, 1);
   });
 

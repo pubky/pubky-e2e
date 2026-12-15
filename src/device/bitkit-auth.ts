@@ -66,6 +66,7 @@ export async function pressAuthorizeOnce(): Promise<void> {
   }
   await driver.pause(400);
   noteSyncMarker(pendingJourney === 'buyer' ? 'buyer-authorize-visible' : 'authorize-visible');
+  await driver.pause(400);
   const location = await button.getLocation();
   const size = await button.getSize();
   const x = Math.round(location.x + size.width / 2);
