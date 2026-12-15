@@ -15,7 +15,8 @@ const DIAGNOSTICS_ALLOWLIST = new Set([
 ]);
 
 const FORBIDDEN_PATTERNS: Array<{ name: string; regex: RegExp }> = [
-  { name: "locator('body')", regex: /\blocator\(\s*['"]body['"]\s*\)/ },
+  { name: "locator('body'|'html'|':root')", regex: /\blocator\(\s*['"](?:body|html|:root)['"]\s*\)/ },
+  { name: "innerText/textContent('body'|'html')", regex: /\b(?:innerText|textContent)\(\s*['"](?:body|html|:root)['"]\s*\)/ },
   { name: '.content()', regex: /\.\s*content\s*\(\s*\)/ },
   { name: 'getPageSource()', regex: /\bgetPageSource\s*\(\s*\)/ },
 ];
