@@ -62,9 +62,9 @@ function readClock(video: string, seconds: number, x: number, y: number): number
   const baseY = Math.max(0, y);
   const readings: number[] = [];
   const passes: Array<{ crop: string; whitelist: boolean; strict: boolean }> = [
-    { crop: `crop=220:56:${baseX}:${baseY},scale=660:168:flags=neighbor`, whitelist: true, strict: true },
-    { crop: `crop=150:56:${Math.max(0, x + 70)}:${baseY},scale=450:168:flags=neighbor`, whitelist: true, strict: true },
-    { crop: `crop=220:56:${baseX}:${baseY},scale=440:112:flags=lanczos`, whitelist: false, strict: false },
+    { crop: `crop=220:56:${baseX}:${baseY},scale=660:168:flags=neighbor,format=gray,negate`, whitelist: true, strict: true },
+    { crop: `crop=150:56:${Math.max(0, x + 70)}:${baseY},scale=450:168:flags=neighbor,format=gray,negate`, whitelist: true, strict: true },
+    { crop: `crop=220:56:${baseX}:${baseY},scale=440:112:flags=lanczos,format=gray,negate`, whitelist: false, strict: false },
   ];
   for (const pass of passes) {
     const value = clockSeconds(frameAt(video, seconds, pass.crop, pass.whitelist), pass.strict);
@@ -129,6 +129,7 @@ function checkVideo(video: string, timeline: Timeline): string[] {
 
   const wholeLeft = `crop=${leftWidth}:${height}:0:0`;
   const wholeRight = `crop=${rightWidth}:${height}:${leftWidth}:0,scale=iw*2:ih*2`;
+  const wholeRightInverted = `crop=${rightWidth}:${height}:${leftWidth}:0,scale=iw*3:ih*3,format=gray,negate`;
   for (const marker of timeline.markers ?? []) {
     const at = marker.outputMs / 1000;
     if (at < 0 || at > duration) {
@@ -144,7 +145,11 @@ function checkVideo(video: string, timeline: Timeline): string[] {
     }
     const matcher = BITKIT_MARKER_MATCHERS[marker.name];
     if (matcher) {
-      const seen = samples.some((sample) => matcher.test(frameAt(video, sample, wholeRight)));
+      const seen = samples.some(
+        (sample) =>
+          matcher.test(frameAt(video, sample, wholeRight)) ||
+          matcher.test(frameAt(video, sample, wholeRightInverted)),
+      );
       const line = `${path.basename(video)}: ${marker.name} ${seen ? 'is on the Bitkit half' : 'was not read on the Bitkit half'} at ${at.toFixed(1)}s.`;
       console.log(line);
       if (!seen) failures.push(line);

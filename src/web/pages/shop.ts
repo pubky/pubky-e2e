@@ -245,7 +245,7 @@ export async function saveDigitalDeliveryText(page: Page, text: string): Promise
   const save = frame.getByRole('button', { name: /save delivery/i });
   await save.click();
   const current = frame.locator('[data-testid="digital-delivery-current"]');
-  await current.waitFor({ state: 'visible', timeout: 60_000 });
+  await current.filter({ hasText: text }).waitFor({ state: 'visible', timeout: 60_000 });
   const saved = (await current.innerText()).replace(/\s+/g, ' ').trim();
   if (!saved.includes(text)) {
     throw new Error(`Saved digital delivery did not show "${text}". Element said: ${saved.slice(0, 160)}`);

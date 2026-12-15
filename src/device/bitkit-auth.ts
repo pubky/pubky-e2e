@@ -55,7 +55,6 @@ async function authorizeStillShowing(): Promise<boolean> {
 export async function pressAuthorizeOnce(): Promise<void> {
   const button = await elementById('PubkyAuthAuthorize');
   await button.waitForDisplayed({ timeout: 20_000 });
-  noteSyncMarker(pendingJourney === 'buyer' ? 'buyer-authorize-visible' : 'authorize-visible');
   const enableDeadline = Date.now() + 20_000;
   while (Date.now() < enableDeadline) {
     const enabled = await button.getAttribute('enabled');
@@ -66,6 +65,7 @@ export async function pressAuthorizeOnce(): Promise<void> {
     throw new Error('Bitkit PubkyAuthAuthorize button remained disabled for 20s.');
   }
   await driver.pause(400);
+  noteSyncMarker(pendingJourney === 'buyer' ? 'buyer-authorize-visible' : 'authorize-visible');
   const location = await button.getLocation();
   const size = await button.getSize();
   const x = Math.round(location.x + size.width / 2);
