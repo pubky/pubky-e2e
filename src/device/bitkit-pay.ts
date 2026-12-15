@@ -33,10 +33,10 @@ const POLL_INTERVAL_MS = 2_000;
 /**
  * When PaymentRequestsBell appears, Bitkit is usually running its own
  * presentNextIncomingPaykitPaymentRequest() to auto-show the bottom sheet.
- * Wait up to 45s for the auto-sheet to appear before concluding it was missed
+ * Wait up to 15s for the auto-sheet to appear before concluding it was missed
  * and taking the single legitimate user path through the bell icon.
  */
-const AUTO_SHEET_GRACE_MS = 45_000;
+const AUTO_SHEET_GRACE_MS = 15_000;
 const PENDING_LIST_TIMEOUT_MS = 30_000;
 
 const PAYMENT_ERROR_ID_PATTERN = '^(SendFailure|PaymentFailedToast|TryAgainButton)$';
