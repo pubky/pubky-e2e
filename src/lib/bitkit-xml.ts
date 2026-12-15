@@ -252,6 +252,17 @@ export function verifySendSuccessInXml(xml: string, expectedSats?: number): stri
 }
 
 /**
+ * True when the Bitkit incoming payment preparing/confirm sheet is displayed
+ * (either the initial disabled-slider PaymentRequestPreparing state or PaymentRequestConfirm).
+ */
+export function paymentPreparingSheetVisibleInXml(xml: string): boolean {
+  return (
+    xmlHasDisplayedId(xml, 'PaymentRequestPreparing') ||
+    xmlHasDisplayedId(xml, 'PaymentRequestConfirm')
+  );
+}
+
+/**
  * True when the Bitkit swipe-to-pay slider is genuinely ready for a single drag.
  * On PaymentRequestConfirm, Compose exposes GRAB with enabled="true" while the thumb
  * still shows a loading spinner; SendConfirmToggleDetails ("Show Details") renders

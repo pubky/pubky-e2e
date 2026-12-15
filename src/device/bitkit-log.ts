@@ -2,6 +2,12 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { redact } from '../lib/env';
+import {
+  filterPaykitLogcat,
+  parsePaykitLogcatFindings,
+  scrubPaykitLogcat,
+  type PaykitLogcatFindings,
+} from '../lib/paykit-logcat';
 import { safeTraceLine, writePaykitTrace } from '../lib/paykit-trace';
 import { noteAuthLogExcerpt } from '../lib/videos';
 
@@ -114,6 +120,34 @@ const PAYMENT_FOCUS =
 const PAYMENT_LDK = /Incremental sync of primary|Sync of Lightning wallet finished|SyncCompleted/i;
 const PAYMENT_NOISE = /Fee rate estimation|Fee rate cache|timer_tick_occurred|Created PSBT|OnionMessage|PeerManager/i;
 
+/** Full logcat buffer for to.bitkit.dev without a tail line cap (for the payment window slice). */
+export function readFullBitkitLogcat(): string {
+  const pid = bitkitPid();
+  try {
+    if (pid) {
+      const text = execFileSync('adb', ['logcat', '-d', '--pid', pid], {
+        encoding: 'utf8',
+        timeout: 30_000,
+        maxBuffer: 32 * 1024 * 1024,
+      });
+      return `to.bitkit.dev pid ${pid}\n${text}`;
+    }
+  } catch {
+    // Fall through to a package-name filter.
+  }
+  try {
+    const raw = execFileSync('adb', ['logcat', '-d'], {
+      encoding: 'utf8',
+      timeout: 30_000,
+      maxBuffer: 32 * 1024 * 1024,
+    });
+    const lines = raw.split('\n').filter((line) => line.includes('to.bitkit.dev'));
+    return lines.length > 0 ? lines.join('\n') : 'No to.bitkit.dev logcat lines were captured.\n';
+  } catch {
+    return 'logcat for to.bitkit.dev could not be read.\n';
+  }
+}
+
 /** Redacted Paykit, payment-request, LDK, and relay lines for one milestone window. */
 export function savePaymentWindowLogcat(label: string): string[] {
   const raw = scrubBitkitLog(readBitkitLogcat())
@@ -125,4 +159,25 @@ export function savePaymentWindowLogcat(label: string): string[] {
   const lines = [...focused, ...ldk];
   writePaykitTrace(label, [`${new Date().toISOString()} ${label}`, ...lines]);
   return lines;
+}
+
+/**
+ * Captures the full payment-window Bitkit logcat (request sent through SendSuccess)
+ * on every run, writes both the full redacted slice and the pkdns-free filtered slice
+ * into artifacts/paykit/, and returns parsed Paykit findings for latency reporting.
+ */
+export function saveFullPaymentLogcatSlice(referenceMs = Date.now()): PaykitLogcatFindings {
+  const scrubbed = scrubPaykitLogcat(readFullBitkitLogcat());
+  const filtered = filterPaykitLogcat(scrubbed);
+  const directory = path.resolve('artifacts', 'paykit');
+  fs.mkdirSync(directory, { recursive: true });
+  const fullPath = path.join(directory, 'paykit-payment-window.logcat.txt');
+  const filteredPath = path.join(directory, 'paykit-payment-filtered.logcat.txt');
+  fs.writeFileSync(fullPath, scrubbed.endsWith('\n') ? scrubbed : `${scrubbed}\n`);
+  fs.writeFileSync(filteredPath, filtered || 'No matching Paykit/AppViewModel logcat lines were captured.\n');
+  const findings = parsePaykitLogcatFindings(filtered || scrubbed, referenceMs);
+  console.log(
+    `Paykit full logcat saved (${scrubbed.split('\n').length} lines full, ${filtered ? filtered.trimEnd().split('\n').length : 0} lines filtered; resolveMs=${findings.resolveMs ?? 'none'}, rejections=${findings.presentationRejections.length}, ops=${findings.paykitOpQueueSummary.length}).`,
+  );
+  return findings;
 }

@@ -3,6 +3,7 @@ import {
   detectBitkitPaymentError,
   findPaymentRequestPayId,
   newestActivityRow,
+  paymentPreparingSheetVisibleInXml,
   paymentSliderReadyInXml,
   verifyPaymentConfirmInXml,
   verifySendSuccessInXml,
@@ -13,6 +14,12 @@ import { depositRegtestCoins, mineRegtestBlocks } from '../lib/blocktank';
 import {
   getPaykitPath,
   markPaykitFailure,
+  notePaykitBellVisible,
+  notePaykitLogcatFindings,
+  notePaykitPayTap,
+  notePaykitPreparingSheetVisible,
+  notePaykitSendSuccess,
+  notePaykitSliderEnabled,
   recordPaykitStage,
   setPaykitPath,
   startPaykitLatency,
@@ -27,7 +34,7 @@ import {
 import { logStepWarn, noteSyncMarker } from '../lib/videos';
 import { checkoutPayClickedAtMs } from '../web/pages/checkout';
 import { pressAuthorizeOnce } from './bitkit-auth';
-import { clearBitkitLogcat, savePaymentWindowLogcat } from './bitkit-log';
+import { clearBitkitLogcat, saveFullPaymentLogcatSlice, savePaymentWindowLogcat } from './bitkit-log';
 import { dismissFromSource, revealWalletHome } from './bitkit-wallet';
 
 const POLL_INTERVAL_MS = 2_000;
@@ -143,7 +150,6 @@ function finishPaymentStep(
   extraNote?: string,
 ): void {
   recordPaymentStep(name, originMs, stepStartedAtMs, savePaymentWindowLogcat(name), extraNote);
-  clearBitkitLogcat();
 }
 
 function failPaymentStage(stage: string, xml: string, reason: string): never {
@@ -167,6 +173,7 @@ function visiblePaymentControls(xml: string): string {
     'PaymentRequestsBell',
     'PaymentRequestsSheet',
     'PaymentRequestConfirm',
+    'PaymentRequestPreparing',
     'PaymentRequestDetailsPay',
     'SendSuccess',
   ];
@@ -188,6 +195,7 @@ function paymentRequestVisibleInXml(xml: string): boolean {
     xmlHasDisplayedId(xml, 'GRAB') ||
     xmlHasDisplayedId(xml, 'SendConfirmation') ||
     xmlHasDisplayedId(xml, 'PaymentRequestConfirm') ||
+    xmlHasDisplayedId(xml, 'PaymentRequestPreparing') ||
     xmlHasDisplayedId(xml, 'PaymentRequestDetailsPay') ||
     xmlHasDisplayedId(xml, 'PaymentRequestsSheet') ||
     xmlHasDisplayedId(xml, 'PaymentRequestDetailsScreen') ||
@@ -236,6 +244,19 @@ export async function completeBitkitPayment(
   }
   console.log(`buyer: ${new Date().toISOString()} waiting for the payment request (sheet or PaymentRequestsBell). No refresh gesture or retry is used.`);
 
+  try {
+    await completeBitkitPaymentStages(origin, expectedSats, options);
+  } finally {
+    const findings = saveFullPaymentLogcatSlice(origin);
+    notePaykitLogcatFindings(findings);
+  }
+}
+
+async function completeBitkitPaymentStages(
+  origin: number,
+  expectedSats: number,
+  options?: CompleteBitkitPaymentOptions,
+): Promise<void> {
   // Stage 1: Wait for Paykit notification (auto-sheet OR PaymentRequestsBell)
   const receiveTimeoutMs = paymentStepTimeoutMs(PAYMENT_REQUEST_TIMEOUT_MS);
   const receiveStarted = Date.now();
@@ -250,6 +271,9 @@ export async function completeBitkitPayment(
       receivedVia = 'auto-sheet';
       setPaykitPath('auto-sheet');
       const now = Date.now();
+      if (paymentPreparingSheetVisibleInXml(xml)) {
+        notePaykitPreparingSheetVisible(now);
+      }
       recordPaykitStage('payment request received', origin, now, 'path=auto-sheet');
       finishPaymentStep('buyer: payment request received', origin, receiveStarted, 'path=auto-sheet');
       break;
@@ -257,6 +281,7 @@ export async function completeBitkitPayment(
     if (xmlHasId(xml, 'PaymentRequestsBell') && (await displayed('PaymentRequestsBell'))) {
       receivedVia = 'bell';
       const now = Date.now();
+      notePaykitBellVisible(now);
       recordPaykitStage('payment request received', origin, now, 'PaymentRequestsBell visible');
       finishPaymentStep('buyer: payment request received', origin, receiveStarted, 'PaymentRequestsBell visible');
       break;
@@ -294,6 +319,9 @@ export async function completeBitkitPayment(
         autoSheetAppeared = true;
         setPaykitPath('auto-sheet');
         const now = Date.now();
+        if (paymentPreparingSheetVisibleInXml(xml)) {
+          notePaykitPreparingSheetVisible(now);
+        }
         recordPaykitStage('payment request tap', tapStarted, now, 'path=auto-sheet (sheet appeared after bell)');
         finishPaymentStep('buyer: payment request tap', origin, tapStarted, 'path=auto-sheet');
         break;
@@ -317,6 +345,7 @@ export async function completeBitkitPayment(
         const payId = findPaymentRequestPayId(xml, expectedSats, { orderIdPrefix: options?.orderIdPrefix });
         if (payId && (await displayed(payId))) {
           await tap(payId);
+          notePaykitPayTap(Date.now());
           tappedPayId = payId;
           console.log(`buyer: tapped ${payId} once in the pending payments list (path=bell).`);
           break;
@@ -350,16 +379,29 @@ export async function completeBitkitPayment(
   let tappedDetailsPay = false;
   let tappedContinue = false;
   let sliderReady = false;
+  let loggedPreparingSheet = false;
 
   while (Date.now() < sliderDeadline) {
     const xml = await screenXml();
     failIfBitkitError('SendConfirmation shown', xml);
+    if (paymentPreparingSheetVisibleInXml(xml)) {
+      const seenAt = Date.now();
+      notePaykitPreparingSheetVisible(seenAt);
+      if (!loggedPreparingSheet) {
+        loggedPreparingSheet = true;
+        console.log(
+          `buyer: ${new Date(seenAt).toISOString()} preparing sheet visible (path=${deliveryPath}). On screen: ${visiblePaymentControls(xml)}.`,
+        );
+      }
+    }
     if (paymentSliderReadyInXml(xml, expectedSats, options?.orderIdPrefix) && (await grabReady())) {
       const mismatch = verifyPaymentConfirmInXml(xml, expectedSats, options?.orderIdPrefix);
       if (mismatch) {
         failPaymentStage('SendConfirmation shown', xml, mismatch);
       }
       const now = Date.now();
+      notePaykitPreparingSheetVisible(now);
+      notePaykitSliderEnabled(now);
       recordPaykitStage('SendConfirmation shown', sliderStarted, now, `path=${deliveryPath}`);
       finishPaymentStep('buyer: SendConfirmation shown', origin, sliderStarted, `path=${deliveryPath}`);
       sliderReady = true;
@@ -420,8 +462,9 @@ export async function completeBitkitPayment(
       if (successError && xmlHasDisplayedId(xml, 'SendSuccess')) {
         failPaymentStage('payment sent', xml, successError);
       }
-      if (await displayed('Close')) await tap('Close');
       const now = Date.now();
+      notePaykitSendSuccess(now);
+      if (await displayed('Close')) await tap('Close');
       recordPaykitStage('payment sent', successStarted, now, `path=${deliveryPath}`);
       finishPaymentStep('buyer: payment sent', origin, successStarted, `path=${deliveryPath}`);
       return;
