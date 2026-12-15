@@ -26,6 +26,8 @@ export type RecordingTiming = {
   revealAtMs?: number;
   /** Browser recordings in order, each labelled with the profile on screen. */
   browserSegments?: Array<{ file: string; startedAtMs: number; endedAtMs?: number; label: string }>;
+  /** Android recordings in order, split around wallet reinstalls so screenrecord stays on the wall clock. */
+  androidSegments?: Array<{ file: string; startedAtMs: number; endedAtMs?: number; label?: string }>;
   /** Wall-clock moments that must land on the same instant in both halves. */
   syncMarkers?: Array<{ name: string; atMs: number }>;
 };
@@ -248,6 +250,10 @@ async function startAndroidAttempt(videoSize?: string): Promise<void> {
   });
 }
 
+export function isAndroidRecording(): boolean {
+  return Boolean(attempt?.androidStarted);
+}
+
 /** Starts the emulator recording and stores the wall-clock time once Appium reports it running. */
 export async function startAndroidRecording(): Promise<void> {
   if (!attempt) return;
@@ -260,10 +266,16 @@ export async function startAndroidRecording(): Promise<void> {
     );
     await startAndroidAttempt();
   }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  attempt.androidFile = `android-${stamp}.mp4`;
   attempt.androidStarted = true;
+  const startedAtMs = Date.now();
   const timing = readTiming(attempt.directory);
-  timing.androidStartedAtMs = Date.now();
+  timing.androidStartedAtMs ??= startedAtMs;
   timing.android = attempt.androidFile;
+  const segments = timing.androidSegments ?? [];
+  segments.push({ file: attempt.androidFile, startedAtMs, label: 'Bitkit' });
+  timing.androidSegments = segments;
   writeTiming(attempt.directory, timing);
 }
 
@@ -282,11 +294,17 @@ export function noteSyncMarker(name: string, atMs = Date.now()): void {
 /** Stops the emulator recording, if one is running, and writes the mp4. Safe to call twice. */
 export async function stopAndroidRecording(): Promise<void> {
   if (!attempt?.androidStarted) return;
+  const endedAtMs = Date.now();
   const timing = readTiming(attempt.directory);
-  if (typeof timing.androidEndedAtMs !== 'number') {
-    timing.androidEndedAtMs = Date.now();
-    writeTiming(attempt.directory, timing);
+  timing.androidEndedAtMs = endedAtMs;
+  const segments = timing.androidSegments ?? [];
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    if (segments[index].file === attempt.androidFile && !segments[index].endedAtMs) {
+      segments[index].endedAtMs = endedAtMs;
+      break;
+    }
   }
+  writeTiming(attempt.directory, timing);
   const { directory, androidFile } = attempt;
   const payload: unknown = await driver.stopRecordingScreen();
   attempt.androidStarted = false;

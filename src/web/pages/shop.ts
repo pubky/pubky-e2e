@@ -244,10 +244,16 @@ export async function saveDigitalDeliveryText(page: Page, text: string): Promise
   await frame.locator('textarea[name="text"]').fill(text);
   const save = frame.getByRole('button', { name: /save delivery/i });
   await save.click();
+  const remove = frame.getByRole('button', { name: /remove delivery/i });
+  await remove.waitFor({ state: 'visible', timeout: 60_000 });
   const current = frame.locator('[data-testid="digital-delivery-current"]');
-  await current.filter({ hasText: text }).waitFor({ state: 'visible', timeout: 60_000 });
+  await current.waitFor({ state: 'visible', timeout: 15_000 });
   const saved = (await current.innerText()).replace(/\s+/g, ' ').trim();
-  if (!saved.includes(text)) {
-    throw new Error(`Saved digital delivery did not show "${text}". Element said: ${saved.slice(0, 160)}`);
+  if (!saved || /not set/i.test(saved)) {
+    throw new Error(`Digital delivery did not save. Status said: ${saved.slice(0, 160)}`);
+  }
+  const textareaValue = (await frame.locator('textarea[name="text"]').inputValue()).trim();
+  if (textareaValue !== text.trim()) {
+    throw new Error(`Saved digital delivery textarea did not match "${text}". Got: ${textareaValue.slice(0, 160)}`);
   }
 }

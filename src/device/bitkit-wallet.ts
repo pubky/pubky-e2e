@@ -3,7 +3,13 @@ import path from 'node:path';
 import logger from '@wdio/logger';
 import { elementById, restoreWallet, swipeFullScreen } from '@bitkit/helpers/actions';
 import { clearBitkitLogcat, readBitkitLogcat, scrubBitkitLog } from './bitkit-log';
-import { markRedaction, noteVideoReveal } from '../lib/videos';
+import {
+  isAndroidRecording,
+  markRedaction,
+  noteVideoReveal,
+  startAndroidRecording,
+  stopAndroidRecording,
+} from '../lib/videos';
 
 /** Buttons that close a non-error intro/info sheet covering the restored home. One click, then re-check. */
 const SHEET_CLICKS = [
@@ -217,6 +223,11 @@ export async function restoreWalletFromSeed(seed: string, role = 'wallet'): Prom
     console.log(`Bitkit already has the ${role} wallet loaded. Skipping restore.`);
     return;
   }
+  const wasRecording = isAndroidRecording();
+  if (wasRecording) {
+    await stopAndroidRecording();
+  }
+  const restoreStartedAt = Date.now();
   armSeedRedaction();
   logger.setLevel('webdriver', 'silent');
   logger.setMaskingPatterns(seed);
@@ -229,6 +240,11 @@ export async function restoreWalletFromSeed(seed: string, role = 'wallet'): Prom
     throw error;
   } finally {
     logger.setLevel('webdriver', 'info');
+    markRedaction('android', restoreStartedAt, Date.now(), 'seed entry removed');
+    noteVideoReveal(Date.now());
+    if (wasRecording) {
+      await startAndroidRecording();
+    }
   }
   noteActiveWallet(role);
   const visible = await visibleControls();
