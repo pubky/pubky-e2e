@@ -60,12 +60,25 @@ function frameAt(video: string, seconds: number, crop: string, whitelist = false
  * Android home-indicator bar contaminates OCR.
  */
 function readClock(video: string, seconds: number, panelRight: number, height: number): number | undefined {
-  const y = Math.max(0, height - 44);
+  const x = Math.max(0, panelRight - 138);
+  const y = Math.max(0, height - 40);
   const readings: number[] = [];
   const passes: Array<{ crop: string; whitelist: boolean; strict: boolean }> = [
-    { crop: `crop=145:34:${Math.max(0, panelRight - 145)}:${y},scale=435:102:flags=neighbor,format=gray,negate`, whitelist: true, strict: true },
-    { crop: `crop=152:36:${Math.max(0, panelRight - 152)}:${Math.max(0, height - 45)},scale=456:108:flags=neighbor,format=gray,negate`, whitelist: true, strict: true },
-    { crop: `crop=145:34:${Math.max(0, panelRight - 145)}:${y},scale=435:102:flags=lanczos,format=gray,negate`, whitelist: false, strict: false },
+    {
+      crop: `crop=130:26:${x}:${y},scale=520:104:flags=lanczos,format=gray,negate,lutyuv=y='if(gt(val,140),255,0)',pad=iw+32:ih+32:16:16:white`,
+      whitelist: true,
+      strict: true,
+    },
+    {
+      crop: `crop=130:26:${x}:${y},scale=520:104:flags=bicubic,format=gray,negate,lutyuv=y='if(gt(val,128),255,0)',pad=iw+32:ih+32:16:16:white`,
+      whitelist: true,
+      strict: true,
+    },
+    {
+      crop: `crop=134:28:${Math.max(0, panelRight - 140)}:${Math.max(0, height - 41)},scale=536:112:flags=lanczos,format=gray,negate,pad=iw+32:ih+32:16:16:white`,
+      whitelist: false,
+      strict: false,
+    },
   ];
   for (const pass of passes) {
     const value = clockSeconds(frameAt(video, seconds, pass.crop, pass.whitelist), pass.strict);
