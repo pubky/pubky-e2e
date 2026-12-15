@@ -5,11 +5,9 @@ import { elementById, restoreWallet, swipeFullScreen } from '@bitkit/helpers/act
 import { clearBitkitLogcat, readBitkitLogcat, scrubBitkitLog } from './bitkit-log';
 import { markRedaction, noteVideoReveal } from '../lib/videos';
 
-/** Buttons that close a sheet covering the restored home. One click, then re-check. */
+/** Buttons that close a non-error intro/info sheet covering the restored home. One click, then re-check. */
 const SHEET_CLICKS = [
   'ReceivedTransactionButton',
-  'TryAgainButton',
-  'GetStartedButton',
   'UsdtIntroDecline',
   'BackupIntroViewCancel',
   'HighBalanceSheetContinue',
@@ -226,11 +224,9 @@ export async function restoreWalletFromSeed(seed: string, role = 'wallet'): Prom
   try {
     await restoreWallet(seed, { reinstall: true });
   } catch (error) {
-    const revealed = await revealWalletHome();
     const visible = await visibleControls();
-    saveRestoreNote(revealed ? 'restore-recovered' : 'restore-timeout', visible);
-    if (!revealed) throw error;
-    console.log('Bitkit home was behind a sheet. Continuing.');
+    saveRestoreNote('restore-failed', visible);
+    throw error;
   } finally {
     logger.setLevel('webdriver', 'info');
   }

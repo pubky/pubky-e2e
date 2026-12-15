@@ -1,10 +1,12 @@
-import fs from 'node:fs';
 import { dragOnElement, elementById, getReceiveAddress, getTotalBalance, swipeFullScreen, tap } from '@bitkit/helpers/actions';
 import {
   detectBitkitPaymentError,
   findPaymentRequestPayId,
   newestActivityRow,
   paymentSliderReadyInXml,
+  verifyPaymentConfirmInXml,
+  verifySendSuccessInXml,
+  xmlHasDisplayedId,
   type ActivityRowSummary,
 } from '../lib/bitkit-xml';
 import { depositRegtestCoins, mineRegtestBlocks } from '../lib/blocktank';
@@ -24,7 +26,7 @@ import {
 } from '../lib/payment-timing';
 import { logStepWarn, noteSyncMarker } from '../lib/videos';
 import { checkoutPayClickedAtMs } from '../web/pages/checkout';
-import { pressAuthorizeUntilDismissed } from './bitkit-auth';
+import { pressAuthorizeOnce } from './bitkit-auth';
 import { clearBitkitLogcat, savePaymentWindowLogcat } from './bitkit-log';
 import { dismissFromSource, revealWalletHome } from './bitkit-wallet';
 
@@ -56,17 +58,14 @@ async function readOnchainBalance(): Promise<number> {
   if (!(await displayed('TotalBalance-primary'))) {
     await scrollHomeToActivity(Date.now() + 10_000);
   }
-  try {
-    const balance = await getTotalBalance();
-    if (!Number.isFinite(balance) || balance < 0) return 0;
-    return balance;
-  } catch {
-    if (!(await displayed('TotalBalance-primary'))) {
-      throw new Error('Bitkit wallet home balance was not visible after revealing home.');
-    }
-    // A fresh seed has no balance row yet. That is 0 sats.
-    return 0;
+  if (!(await displayed('TotalBalance-primary'))) {
+    throw new Error('Bitkit wallet home balance was not visible after revealing home.');
   }
+  const balance = await getTotalBalance();
+  if (!Number.isFinite(balance) || balance < 0) {
+    throw new Error(`Bitkit wallet home balance could not be parsed (got ${String(balance)}).`);
+  }
+  return balance;
 }
 
 /**
@@ -181,17 +180,33 @@ function notePaymentScreenFromXml(label: string, xml: string): void {
 }
 
 function xmlHasId(xml: string, id: string): boolean {
-  return xml.includes(`resource-id="${id}"`) || xml.includes(`content-desc="${id}"`);
+  return xmlHasDisplayedId(xml, id);
 }
 
 function paymentRequestVisibleInXml(xml: string): boolean {
   return (
-    xmlHasId(xml, 'GRAB') ||
-    xmlHasId(xml, 'SendConfirmation') ||
-    xmlHasId(xml, 'PaymentRequestConfirm') ||
-    xmlHasId(xml, 'PaymentRequestDetailsPay') ||
-    /PaymentRequestsSheet|PaymentRequestPay-|PaymentRequestDetailsScreen/.test(xml)
+    xmlHasDisplayedId(xml, 'GRAB') ||
+    xmlHasDisplayedId(xml, 'SendConfirmation') ||
+    xmlHasDisplayedId(xml, 'PaymentRequestConfirm') ||
+    xmlHasDisplayedId(xml, 'PaymentRequestDetailsPay') ||
+    xmlHasDisplayedId(xml, 'PaymentRequestsSheet') ||
+    xmlHasDisplayedId(xml, 'PaymentRequestDetailsScreen') ||
+    /<[^<>]+\bresource-id="PaymentRequestPay-[^"]+"[^<>]*\bdisplayed="true"/.test(xml)
   );
+}
+
+export type CompleteBitkitPaymentOptions = {
+  orderIdPrefix?: string;
+};
+
+let prePaymentActivitySnapshot: ActivityRowSummary | undefined;
+
+/** Captures ActivityShort-0 before Pay so notePurchaseActivity cannot pass on a stale row from an earlier run. */
+export async function snapshotActivityBeforePayment(): Promise<ActivityRowSummary> {
+  const xml = await screenXml();
+  const row = newestActivityRow(xml);
+  prePaymentActivitySnapshot = row.found ? row : undefined;
+  return row;
 }
 
 /**
@@ -203,13 +218,22 @@ function paymentRequestVisibleInXml(xml: string): boolean {
  * 2. If auto-sheet is shown (or appears within AUTO_SHEET_GRACE_MS), proceed directly (path=auto-sheet).
  * 3. Else tap PaymentRequestsBell ONCE -> pending list -> tap matching PaymentRequestPay ONCE (path=bell).
  * 4. Wait patiently for SendConfirmation / enabled GRAB (no reopen/re-tap; fail naming stage on timeout).
- * 5. Wait for GRAB to settle, perform ONE slide, then wait patiently for SendSuccess.
+ * 5. Verify ReviewAmount-primary & PaymentRequestFor, wait for GRAB to settle, perform ONE slide,
+ *    then wait patiently for SendSuccess and verify the sent amount.
  * Genuine Bitkit error screens fail fast immediately.
  */
-export async function completeBitkitPayment(expectedSats?: number): Promise<void> {
+export async function completeBitkitPayment(
+  expectedSats: number,
+  options?: CompleteBitkitPaymentOptions,
+): Promise<void> {
   const origin = checkoutOrigin();
   startPaykitLatency(origin);
   clearBitkitLogcat();
+  const initialXml = await screenXml();
+  if (!prePaymentActivitySnapshot) {
+    const row = newestActivityRow(initialXml);
+    if (row.found) prePaymentActivitySnapshot = row;
+  }
   console.log(`buyer: ${new Date().toISOString()} waiting for the payment request (sheet or PaymentRequestsBell). No refresh gesture or retry is used.`);
 
   // Stage 1: Wait for Paykit notification (auto-sheet OR PaymentRequestsBell)
@@ -242,7 +266,7 @@ export async function completeBitkitPayment(expectedSats?: number): Promise<void
       notePaymentScreenFromXml('still waiting for payment request (sheet or bell)', xml);
     }
     if (xmlHasId(xml, 'PubkyAuthAuthorize') && (await displayed('PubkyAuthAuthorize'))) {
-      await pressAuthorizeUntilDismissed();
+      await pressAuthorizeOnce();
       continue;
     }
     const sheet = await dismissFromSource(xml);
@@ -290,7 +314,7 @@ export async function completeBitkitPayment(expectedSats?: number): Promise<void
       while (Date.now() < listDeadline) {
         const xml = await screenXml();
         failIfBitkitError('payment request tap', xml);
-        const payId = findPaymentRequestPayId(xml, expectedSats);
+        const payId = findPaymentRequestPayId(xml, expectedSats, { orderIdPrefix: options?.orderIdPrefix });
         if (payId && (await displayed(payId))) {
           await tap(payId);
           tappedPayId = payId;
@@ -330,7 +354,11 @@ export async function completeBitkitPayment(expectedSats?: number): Promise<void
   while (Date.now() < sliderDeadline) {
     const xml = await screenXml();
     failIfBitkitError('SendConfirmation shown', xml);
-    if (paymentSliderReadyInXml(xml) && (await grabReady())) {
+    if (paymentSliderReadyInXml(xml, expectedSats, options?.orderIdPrefix) && (await grabReady())) {
+      const mismatch = verifyPaymentConfirmInXml(xml, expectedSats, options?.orderIdPrefix);
+      if (mismatch) {
+        failPaymentStage('SendConfirmation shown', xml, mismatch);
+      }
       const now = Date.now();
       recordPaykitStage('SendConfirmation shown', sliderStarted, now, `path=${deliveryPath}`);
       finishPaymentStep('buyer: SendConfirmation shown', origin, sliderStarted, `path=${deliveryPath}`);
@@ -387,7 +415,11 @@ export async function completeBitkitPayment(expectedSats?: number): Promise<void
   while (Date.now() < successDeadline) {
     const xml = await screenXml();
     failIfBitkitError('payment sent', xml);
-    if (xmlHasId(xml, 'SendSuccess') || (await displayed('SendSuccess'))) {
+    if (xmlHasDisplayedId(xml, 'SendSuccess') || (await displayed('SendSuccess'))) {
+      const successError = verifySendSuccessInXml(xml, expectedSats);
+      if (successError && xmlHasDisplayedId(xml, 'SendSuccess')) {
+        failPaymentStage('payment sent', xml, successError);
+      }
       if (await displayed('Close')) await tap('Close');
       const now = Date.now();
       recordPaykitStage('payment sent', successStarted, now, `path=${deliveryPath}`);
@@ -407,12 +439,6 @@ export async function completeBitkitPayment(expectedSats?: number): Promise<void
     finalXml,
     `Stage "payment sent" (path=${deliveryPath}) timed out after ${waitedSec}s: SendSuccess did not appear after sliding GRAB. On screen: ${visiblePaymentControls(finalXml)}.`,
   );
-}
-
-function warnPurchase(line: string): void {
-  console.log(`::warning::${line}`);
-  const summary = process.env.GITHUB_STEP_SUMMARY;
-  if (summary) fs.appendFileSync(summary, `- ${line}\n`);
 }
 
 async function screenXml(): Promise<string> {
@@ -447,10 +473,15 @@ async function scrollHomeToActivity(deadline: number): Promise<void> {
 }
 
 /**
- * Polls the newest activity row (ActivityShort-0) for up to 60s after mining 2 blocks,
- * waiting for Electrum to sync confirmation. A missing or still-pending row warns and does not fail.
+ * Polls the newest activity row (ActivityShort-0) for up to 90s while mining regtest blocks,
+ * requiring a new outgoing confirmed row (distinct from the pre-payment snapshot) with
+ * amountSats >= expectedSats. Throws on failure, timeout, or missing row.
  */
-export async function notePurchaseActivity(): Promise<string> {
+export async function notePurchaseActivity(
+  expectedSats: number,
+  snapshotOverride?: ActivityRowSummary,
+): Promise<string> {
+  const baseline = snapshotOverride ?? prePaymentActivitySnapshot;
   const origin = checkoutPayClickedAtMs() ?? Date.now();
   const started = Date.now();
   const deadline = started + ACTIVITY_CHECK_MS;
@@ -460,13 +491,19 @@ export async function notePurchaseActivity(): Promise<string> {
   console.log(`buyer: mined ${mined.count} blocks after the web order passed (HTTP ${mined.status}).`);
   await scrollHomeToActivity(deadline);
 
-  let lastRow: ActivityRowSummary = { found: false, pending: false, outgoing: false, label: '' };
+  let lastRow: ActivityRowSummary = { found: false, pending: false, failed: false, outgoing: false, label: '' };
   while (Date.now() < deadline) {
     lastRow = newestActivityRow(await screenXml());
-    if (lastRow.found && !lastRow.pending) {
+    const isNewRow = !baseline || !baseline.found || lastRow.label !== baseline.label;
+    if (lastRow.found && isNewRow && lastRow.failed) {
+      throw new Error(`Buyer outgoing transaction failed in Bitkit activity: ${lastRow.label}`);
+    }
+    const amountOk = lastRow.amountSats !== undefined && lastRow.amountSats >= expectedSats;
+    if (lastRow.found && isNewRow && lastRow.outgoing && !lastRow.pending && amountOk) {
       recordPaymentStep('buyer: tx confirmed', origin, started, savePaymentWindowLogcat('buyer: tx confirmed'));
       const detail = lastRow.label ? ` Row said: ${lastRow.label}.` : '';
       console.log(`buyer: the newest activity row is confirmed.${detail}`);
+      prePaymentActivitySnapshot = undefined;
       return 'confirmed';
     }
     if (Date.now() - lastMinedAt >= REGTEST_MINE_INTERVAL_MS) {
@@ -477,15 +514,19 @@ export async function notePurchaseActivity(): Promise<string> {
     await driver.pause(3_000);
   }
 
+  prePaymentActivitySnapshot = undefined;
   if (lastRow.found) {
-    recordPaymentStep('buyer: tx still unconfirmed', origin, started, savePaymentWindowLogcat('buyer: tx still unconfirmed'));
+    recordPaymentStep('buyer: tx unconfirmed', origin, started, savePaymentWindowLogcat('buyer: tx unconfirmed'));
     const detail = lastRow.label ? ` Row said: ${lastRow.label}.` : '';
-    warnPurchase(`buyer: the newest activity row still says Confirms in after 60s.${detail} The web order already passed.`);
-    return 'still unconfirmed';
+    const reason = baseline && lastRow.label === baseline.label
+      ? `ActivityShort-0 still shows the pre-payment row after ${ACTIVITY_CHECK_MS / 1000}s.${detail}`
+      : !lastRow.outgoing
+        ? `ActivityShort-0 is not an outgoing payment after ${ACTIVITY_CHECK_MS / 1000}s.${detail}`
+        : lastRow.amountSats === undefined || lastRow.amountSats < expectedSats
+          ? `ActivityShort-0 amount (${lastRow.amountSats ?? 'unreadable'} sats) is below ${expectedSats} sats.${detail}`
+          : `ActivityShort-0 did not confirm within ${ACTIVITY_CHECK_MS / 1000}s.${detail}`;
+    throw new Error(reason);
   }
-  recordPaymentStep('buyer: tx check inconclusive', origin, started, savePaymentWindowLogcat('buyer: tx check inconclusive'));
-  warnPurchase(
-    'buyer: no activity row was in view after scrolling the home back to the top. The web order already passed.',
-  );
-  return 'not in view';
+  recordPaymentStep('buyer: tx missing', origin, started, savePaymentWindowLogcat('buyer: tx missing'));
+  throw new Error(`ActivityShort-0 was not in view after ${ACTIVITY_CHECK_MS / 1000}s.`);
 }

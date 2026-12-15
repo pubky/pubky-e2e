@@ -81,7 +81,7 @@ describe('bitkit-xml', () => {
     ].join('');
 
     assert.equal(findPaymentRequestPayId(xml, 1500), 'PaymentRequestPay-shop-uuid');
-    assert.equal(findPaymentRequestPayId(xml, 500), 'PaymentRequestPay-old-uuid');
+    assert.equal(findPaymentRequestPayId(xml, 500), undefined);
   });
 
   it('detects Bitkit payment error screens and ignores normal screens', () => {
