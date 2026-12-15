@@ -317,8 +317,12 @@ export async function keepOnlyThisListing(page: Page, title: string): Promise<st
     if (quantity !== 1) {
       throw new Error(`Cart quantity for this listing is ${Number.isFinite(quantity) ? quantity : 'unreadable'}. Expected 1.`);
     }
-  } else if (await withProbeTimeout(explicitQuantity.first().isVisible(), false, 500)) {
-    const quantity = Number.parseInt((await withProbeTimeout(explicitQuantity.first().innerText({ timeout: PROBE_TIMEOUT_MS }), '')).trim(), 10);
+  } else if (await withProbeTimeout(explicitQuantity.isVisible(), false, 500)) {
+    const quantityCount = await withProbeTimeout(explicitQuantity.count(), 0, 500);
+    if (quantityCount !== 1) {
+      throw new Error(`Cart matched ${quantityCount} quantity elements for ${title} (expected exactly 1).`);
+    }
+    const quantity = Number.parseInt((await withProbeTimeout(explicitQuantity.innerText({ timeout: PROBE_TIMEOUT_MS }), '')).trim(), 10);
     if (quantity !== 1) {
       throw new Error(`Cart quantity for ${title} is ${Number.isFinite(quantity) ? quantity : 'unreadable'}. Expected 1.`);
     }
@@ -394,11 +398,13 @@ export async function payFromCart(page: Page, options?: PayFromCartOptions): Pro
   if (options?.title) {
     const itemTitle = checkoutFrame
       .getByTestId('marketplace-checkout')
-      .getByText(options.title, { exact: false })
-      .first();
-    if (!(await withProbeTimeout(itemTitle.isVisible(), false, 2_000))) {
+      .getByRole('heading', { level: 2, name: options.title, exact: true });
+    const matchCount = await withProbeTimeout(itemTitle.count(), 0, 2_000);
+    if (matchCount !== 1 || !(await withProbeTimeout(itemTitle.isVisible(), false, 2_000))) {
       const excerpt = await diagnosticShopExcerpt(page, 300);
-      throw new Error(`Checkout summary did not show listing "${options.title}". Page said: ${excerpt}`);
+      throw new Error(
+        `Checkout summary matched ${matchCount} visible heading elements for "${options.title}" (expected exactly 1). Page said: ${excerpt}`,
+      );
     }
   }
   if (options?.expectedSats !== undefined) {
@@ -429,20 +435,30 @@ export function checkoutPayClickedAtMs(): number | undefined {
  */
 async function findOrderCard(frame: FrameLocator, title: string): Promise<Locator | undefined> {
   const byTestId = frame.locator('[data-testid="order-card"]').filter({ hasText: title });
-  if ((await byTestId.count().catch(() => 0)) > 0) {
-    return byTestId.first();
+  const byTestIdCount = await byTestId.count().catch(() => 0);
+  if (byTestIdCount > 1) {
+    throw new Error(`Orders page matched ${byTestIdCount} order cards for "${title}" (expected exactly 1).`);
+  }
+  if (byTestIdCount === 1) {
+    return byTestId;
   }
   const byScrollCard = frame.locator('[class*="scroll-mt-24"]').filter({ hasText: title });
   const scrollCount = await byScrollCard.count().catch(() => 0);
-  if (scrollCount > 0) {
-    const candidate = byScrollCard.first();
-    const nestedCards = await candidate.locator('[data-testid="order-card"]').count().catch(() => 0);
-    if (nestedCards === 0) return candidate;
+  if (scrollCount > 1) {
+    throw new Error(`Orders page matched ${scrollCount} scroll-mt-24 order cards for "${title}" (expected exactly 1).`);
   }
-  const titleMatch = frame.getByText(title, { exact: false }).first();
-  if ((await titleMatch.count().catch(() => 0)) > 0) {
-    const ancestor = titleMatch.locator('xpath=ancestor::*[contains(@class,"scroll-mt-24") or self::article or self::li][1]');
-    if ((await ancestor.count().catch(() => 0)) > 0) {
+  if (scrollCount === 1) {
+    const nestedCards = await byScrollCard.locator('[data-testid="order-card"]').count().catch(() => 0);
+    if (nestedCards === 0) return byScrollCard;
+  }
+  const titleMatches = frame.getByText(title, { exact: false });
+  const titleCount = await titleMatches.count().catch(() => 0);
+  if (titleCount > 1) {
+    throw new Error(`Orders page matched ${titleCount} text elements for "${title}" (expected exactly 1).`);
+  }
+  if (titleCount === 1) {
+    const ancestor = titleMatches.locator('xpath=ancestor::*[contains(@class,"scroll-mt-24") or self::article or self::li][1]');
+    if ((await ancestor.count().catch(() => 0)) === 1) {
       return ancestor;
     }
   }
@@ -477,8 +493,12 @@ export async function revealDigitalDeliveryText(page: Page, title: string, expec
   }
   await revealButton.click();
   // Scope strictly to this order card — never fall back to an unrelated order card in the frame.
-  const scopedText = card.getByTestId('order-digital-text').first();
+  const scopedText = card.getByTestId('order-digital-text');
   await scopedText.waitFor({ state: 'visible', timeout: 30_000 });
+  const scopedCount = await scopedText.count();
+  if (scopedCount !== 1) {
+    throw new Error(`Order card for ${title} matched ${scopedCount} digital delivery elements (expected exactly 1).`);
+  }
   const body = (await scopedText.innerText()).replace(/\s+/g, ' ').trim();
   if (!body.includes(expected)) {
     throw new Error(`Digital delivery for ${title} did not show the seller's text. It said: ${body.slice(0, 120)}`);
@@ -537,8 +557,12 @@ export async function orderShowsPaid(
     }
     const card = await findOrderCard(frame, title);
     if (card) {
-      const statusBadge = card.locator('[data-testid="order-status-badge"]').first();
-      if ((await statusBadge.count().catch(() => 0)) > 0) {
+      const statusBadge = card.locator('[data-testid="order-status-badge"]');
+      const badgeCount = await statusBadge.count().catch(() => 0);
+      if (badgeCount > 1) {
+        throw new Error(`Order card for ${title} matched ${badgeCount} status badges (expected at most 1).`);
+      }
+      if (badgeCount === 1) {
         const badgeText = (await statusBadge.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
         if (/^(paid|confirmed|completed|delivered)$/i.test(badgeText)) {
           return true;

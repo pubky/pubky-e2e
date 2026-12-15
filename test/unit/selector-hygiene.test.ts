@@ -65,4 +65,43 @@ describe('selector hygiene guard', () => {
       `Whole-page / body / page-source checks found outside diagnostics helpers:\n${violations.join('\n')}`,
     );
   });
+
+  it('forbids .first()/.last() on text-filtered locators (filter({ hasText }) / getByText)', () => {
+    const root = path.resolve(process.cwd());
+    const files = [
+      ...collectTsFiles(path.join(root, 'src')),
+      ...collectTsFiles(path.join(root, 'test', 'specs')),
+    ];
+    const violations: string[] = [];
+    const chainedTextFilterFirst = /(?:filter\s*\(\s*\{[^}]*\bhasText\b[^}]*\}\s*\)|getByText\s*\([^)]*\))[\s\S]{0,160}?\.\s*(?:first|last)\s*\(\s*\)/g;
+    const textFilteredVarDecl = /\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]*(?:filter\s*\(\s*\{[^}]*\bhasText\b|getByText\s*\()/g;
+
+    for (const file of files) {
+      const rel = path.relative(root, file).replace(/\\/g, '/');
+      if (DIAGNOSTICS_ALLOWLIST.has(rel)) continue;
+      const source = fs.readFileSync(file, 'utf8');
+      const stripped = source.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+
+      for (const match of stripped.matchAll(chainedTextFilterFirst)) {
+        const line = source.slice(0, match.index ?? 0).split('\n').length;
+        const snippet = match[0].replace(/\s+/g, ' ').trim();
+        violations.push(`${rel}:${line} chains .first()/.last() on a text-filtered locator: ${snippet}`);
+      }
+
+      for (const decl of stripped.matchAll(textFilteredVarDecl)) {
+        const varName = decl[1];
+        const usageRegex = new RegExp(`\\b${varName}\\s*\\.\\s*(?:first|last)\\s*\\(\\s*\\)`, 'g');
+        for (const usage of stripped.matchAll(usageRegex)) {
+          const line = source.slice(0, usage.index ?? 0).split('\n').length;
+          violations.push(`${rel}:${line} calls ${varName}.first()/.last() on a text-filtered locator`);
+        }
+      }
+    }
+
+    assert.deepEqual(
+      violations,
+      [],
+      `Text-filtered locators must assert uniqueness instead of masking duplicates with .first()/.last():\n${violations.join('\n')}`,
+    );
+  });
 });

@@ -29,11 +29,22 @@ export async function createHomePost(page: Page, content: string): Promise<void>
 
   const card = page.locator('[data-cy="timeline-posts"] [data-cy="post-card"]').filter({ hasText: content });
   const newer = page.locator('[data-cy="new-posts-button"]');
-  await card.first().or(newer).first().waitFor({ state: 'visible', timeout: 45_000 });
-  if (!(await card.first().isVisible().catch(() => false)) && (await newer.isVisible().catch(() => false))) {
+  const cardReady = card.waitFor({ state: 'visible', timeout: 45_000 }).catch(() => undefined);
+  const newerReady = newer.waitFor({ state: 'visible', timeout: 45_000 }).catch(() => undefined);
+  await Promise.race([cardReady, newerReady]);
+  if ((await card.count()) === 0 && (await newer.isVisible().catch(() => false))) {
     await newer.click();
   }
-  await card.first().waitFor({ state: 'visible', timeout: 30_000 });
+  try {
+    await card.waitFor({ state: 'visible', timeout: 30_000 });
+  } catch (error) {
+    const count = await card.count().catch(() => 0);
+    throw new Error(`Timeline matched ${count} post cards for "${content}" (expected exactly 1).`, { cause: error });
+  }
+  const cardCount = await card.count();
+  if (cardCount !== 1) {
+    throw new Error(`Timeline matched ${cardCount} post cards for "${content}" (expected exactly 1).`);
+  }
 }
 
 /** Clicks the profile copy control and returns the valid 52-char pubky written to the clipboard. */

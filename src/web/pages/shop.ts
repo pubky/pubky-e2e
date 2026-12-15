@@ -81,8 +81,9 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     throw new Error(`Shop settings did not offer Bitkit setup. Edge country ${country}. Visible text: ${snippet}`);
   }
 
-  if (await held.first().isVisible().catch(() => false)) {
-    const line = (await held.first().innerText().catch(() => 'Selling is held.')).replace(/\s+/g, ' ').trim();
+  if ((await held.count().catch(() => 0)) > 0) {
+    const texts = await held.allInnerTexts().catch(() => ['Selling is held.']);
+    const line = (texts[0] ?? 'Selling is held.').replace(/\s+/g, ' ').trim();
     const country = await clientRegion(page);
     throw new Error(
       `Shop held selling: ${line} The staging edge reported country ${country}. listing.register is refused for that seller IP, and a client region header does not change the country.`,

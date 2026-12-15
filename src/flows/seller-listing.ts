@@ -262,24 +262,47 @@ export async function assertPublicListing(web: StagingBrowser, listingUrl: strin
     await page.goto(listingUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     await page.locator('iframe[src*="/shop-embed"]').waitFor({ state: 'visible', timeout: 60_000 });
     const frame = page.frameLocator('iframe[src*="/shop-embed"]');
-    const heading = frame.locator('[data-testid="listing-detail-title"], h1').filter({ hasText: title }).first();
+    const pathname = new URL(page.url()).pathname;
+    // pubky-marketplace MarketplaceListing.tsx:474 renders <Heading level={1}> without a data-testid.
+    const heading = frame.locator('[data-testid="listing-detail-title"], h1').filter({ hasText: title });
     try {
       await heading.waitFor({ state: 'visible', timeout: 90_000 });
     } catch (error) {
+      const count = await heading.count().catch(() => 0);
       const excerpt = await diagnosticShopExcerpt(page, 240);
-      const pathname = new URL(page.url()).pathname;
-      throw new Error(`Public listing ${pathname} did not show heading "${title}". Page said: ${excerpt || 'nothing'}`, {
-        cause: error,
-      });
+      throw new Error(
+        `Public listing ${pathname} matched ${count} heading elements for "${title}" (expected exactly 1). Page said: ${excerpt || 'nothing'}`,
+        { cause: error },
+      );
+    }
+    const headingCount = await heading.count();
+    if (headingCount !== 1) {
+      throw new Error(
+        `Public listing ${pathname} matched ${headingCount} heading elements for "${title}" (expected exactly 1).`,
+      );
     }
     // Request data-testid="marketplace-listing-price" on pubky-marketplace MarketplaceListing.tsx:490.
     const formattedSats = LISTING_PRICE_SATS.replace(/(\d)(?=(\d{3})+$)/g, '$1[,\\s\\u00a0\\u202f]?');
     const pricePattern = new RegExp(`^\\s*₿?\\s*${formattedSats}(\\s*sats?)?\\s*$`, 'i');
     const priceElement = frame
-      .locator('[data-testid="marketplace-listing-price"], [data-testid="listing-detail-price"]')
-      .or(frame.locator('p').filter({ hasText: pricePattern }))
-      .first();
-    await priceElement.waitFor({ state: 'visible', timeout: 30_000 });
+      .locator('[data-testid="marketplace-listing-price"]')
+      .or(frame.locator('p').filter({ hasText: pricePattern }));
+    try {
+      await priceElement.waitFor({ state: 'visible', timeout: 30_000 });
+    } catch (error) {
+      const count = await priceElement.count().catch(() => 0);
+      const excerpt = await diagnosticShopExcerpt(page, 240);
+      throw new Error(
+        `Public listing ${pathname} matched ${count} price elements for "${LISTING_PRICE_SATS} sats" (expected exactly 1). Page said: ${excerpt || 'nothing'}`,
+        { cause: error },
+      );
+    }
+    const priceCount = await priceElement.count();
+    if (priceCount !== 1) {
+      throw new Error(
+        `Public listing ${pathname} matched ${priceCount} price elements for "${LISTING_PRICE_SATS} sats" (expected exactly 1).`,
+      );
+    }
     const digitalBadge = frame.getByTestId('marketplace-listing-digital-badge');
     await digitalBadge.waitFor({ state: 'visible', timeout: 15_000 });
     const buy = frame.getByRole('button', { name: /^buy$/i });
