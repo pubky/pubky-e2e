@@ -1,6 +1,7 @@
 import type { Frame, FrameLocator, Locator, Page, Response } from 'playwright-core';
 import { noteAddToCartObservation, type ShopRequestObservation } from '../../lib/paykit-latency';
 import { redactShopRequestPath } from '../../lib/paykit-trace';
+import { logStepWarn } from '../../lib/videos';
 import { diagnosticShopExcerpt } from '../diagnostics';
 import { liveFrames, tryReadShopAuthLinkFromFrames, withProbeTimeout } from './auth-link';
 import { copyShopAuthLink, openShopPath, shopFrame } from './shop';
@@ -370,8 +371,68 @@ export async function payFromCart(page: Page, options?: PayFromCartOptions): Pro
   }
 
   const checkoutFrame = shopFrame(page);
+  const paymentSection = checkoutFrame.getByTestId('marketplace-checkout-payment-method');
   const paykit = checkoutFrame.getByTestId('marketplace-checkout-method-paykit');
-  await paykit.waitFor({ state: 'visible', timeout: 30_000 });
+  const methodsRetry = checkoutFrame.getByTestId('marketplace-checkout-methods-retry');
+  // MarketplaceCheckout.tsx:1394 renders <Typography as="p" role="alert"> without data-testid when sharedMethods is empty.
+  const noMethodsAlert = paymentSection.locator('p[role="alert"]:not([data-testid])');
+  // MarketplaceCheckout.tsx:1392 renders <PaykitOutageNotice surface="checkout-paykit-outage"> on Paykit outage.
+  const paykitOutage = paymentSection.locator('[data-surface="checkout-paykit-outage"]');
+
+  const paymentMethodTimeoutMs = 60_000;
+  const methodWaitStartedAt = Date.now();
+  type PaymentMethodOutcome = 'paykit' | 'methods-retry' | 'no-methods' | 'paykit-outage' | 'timeout';
+  const methodOutcome = await Promise.race<PaymentMethodOutcome>([
+    paykit
+      .waitFor({ state: 'visible', timeout: paymentMethodTimeoutMs })
+      .then(() => 'paykit' as const)
+      .catch(() => new Promise<PaymentMethodOutcome>(() => undefined)),
+    methodsRetry
+      .waitFor({ state: 'visible', timeout: paymentMethodTimeoutMs })
+      .then(() => 'methods-retry' as const)
+      .catch(() => new Promise<PaymentMethodOutcome>(() => undefined)),
+    noMethodsAlert
+      .waitFor({ state: 'visible', timeout: paymentMethodTimeoutMs })
+      .then(() => 'no-methods' as const)
+      .catch(() => new Promise<PaymentMethodOutcome>(() => undefined)),
+    paykitOutage
+      .waitFor({ state: 'visible', timeout: paymentMethodTimeoutMs })
+      .then(() => 'paykit-outage' as const)
+      .catch(() => new Promise<PaymentMethodOutcome>(() => undefined)),
+    page.waitForTimeout(paymentMethodTimeoutMs).then(() => 'timeout' as const),
+  ]);
+  const methodWaitMs = Date.now() - methodWaitStartedAt;
+  const methodWaitSec = Math.max(1, Math.ceil(methodWaitMs / 1000));
+  if (methodOutcome === 'methods-retry') {
+    throw new Error(
+      `Checkout failed to load seller payment options (marketplace-checkout-methods-retry shown after ${methodWaitSec}s).`,
+    );
+  }
+  if (methodOutcome === 'no-methods') {
+    const alertText = (await withProbeTimeout(noMethodsAlert.innerText({ timeout: PROBE_TIMEOUT_MS }), '')).replace(/\s+/g, ' ').trim();
+    throw new Error(
+      `Checkout reported no payment methods for seller after ${methodWaitSec}s: ${alertText || 'empty alert'}`,
+    );
+  }
+  if (methodOutcome === 'paykit-outage') {
+    const outageText = (await withProbeTimeout(paykitOutage.innerText({ timeout: PROBE_TIMEOUT_MS }), '')).replace(/\s+/g, ' ').trim();
+    throw new Error(
+      `Checkout reported Paykit outage (checkout-paykit-outage) after ${methodWaitSec}s: ${outageText || 'outage notice'}`,
+    );
+  }
+  if (methodOutcome === 'timeout') {
+    const excerpt = await diagnosticShopExcerpt(page, 300);
+    throw new Error(
+      `Checkout payment method did not finish loading within ${Math.round(paymentMethodTimeoutMs / 1000)}s (neither marketplace-checkout-method-paykit nor an explicit error appeared). Page said: ${excerpt}`,
+    );
+  }
+  if (methodWaitMs > 15_000) {
+    logStepWarn(
+      'buyer: checkout payment method load',
+      methodWaitMs,
+      `marketplace-checkout-method-paykit took ${methodWaitSec}s to appear (limit 60s).`,
+    );
+  }
   await paykit.click();
 
   const connect = checkoutFrame.getByTestId('marketplace-checkout-bitkit-connect');
