@@ -139,7 +139,7 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     }
     if (isBitcoinConnected(await bitcoinReceivingStatus(page))) return 'already';
     if (await frameHasApprovalLink(page)) return 'needs-approval';
-    const after = await diagnosticAllFramesExcerpt(page, 300);
+    const after = await diagnosticAllFramesExcerpt(page, 1200);
     console.log(`Shop settings after Enable selling: ${after}`);
     throw new Error('Shop did not connect Bitcoin and did not show a Bitkit approval link.');
   }
