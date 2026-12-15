@@ -1,5 +1,5 @@
 import type { Page } from 'playwright-core';
-import { noteWebReachedSignedIn } from '../../device/bitkit-auth';
+import { noteWebReachedSignedIn, nudgeMigration } from '../../device/bitkit-auth';
 import { withRecordingRedaction } from '../../lib/videos';
 import { readCopiedText } from '../browser';
 
@@ -65,18 +65,9 @@ export async function copySignupGrant(page: Page): Promise<string> {
 export async function waitForProfileStep(page: Page): Promise<void> {
   const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
-    const pathname = new URL(page.url()).pathname;
+    await nudgeMigration(page);
     await noteWebReachedSignedIn(page);
-    if (pathname.includes('/onboarding/profile')) return;
-    if (pathname.includes('/migration')) {
-      const confirm = page.locator('#social-migration-confirm-navigation-continue-btn');
-      const summary = page.locator('#social-migration-summary-navigation-continue-btn');
-      if (await confirm.isVisible().catch(() => false)) {
-        await confirm.click();
-      } else if (await summary.isVisible().catch(() => false)) {
-        await summary.click();
-      }
-    }
+    if (new URL(page.url()).pathname.includes('/onboarding/profile')) return;
     await page.waitForTimeout(1_000);
   }
   throw new Error(`Timed out waiting for /onboarding/profile (path ${new URL(page.url()).pathname}).`);

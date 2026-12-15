@@ -16,12 +16,18 @@ export type RecordingTiming = {
   authDurationsMs?: Record<string, number[]>;
   /** Redacted Bitkit log lines from each auth window, per journey. */
   authLogExcerpt?: Record<string, string[][]>;
+  /** Payment and receiving steps, with time from the checkout click and time in the step. */
+  paymentMilestones?: Array<{ name: string; offsetMs: number; stepMs: number }>;
+  /** Redacted Paykit log lines for each payment step. */
+  paymentLogExcerpt?: Record<string, string[]>;
   /** Wall clock when stopRecordingScreen was called. The file's last frame is this instant. */
   androidEndedAtMs?: number;
   /** Wall clock when the first seed entry finished. The combined video opens here. */
   revealAtMs?: number;
   /** Browser recordings in order, each labelled with the profile on screen. */
   browserSegments?: Array<{ file: string; startedAtMs: number; endedAtMs?: number; label: string }>;
+  /** Android recordings in order, split around wallet reinstalls so screenrecord stays on the wall clock. */
+  androidSegments?: Array<{ file: string; startedAtMs: number; endedAtMs?: number; label?: string }>;
   /** Wall-clock moments that must land on the same instant in both halves. */
   syncMarkers?: Array<{ name: string; atMs: number }>;
 };
@@ -104,6 +110,33 @@ export function noteAuthDuration(journey: string, durationMs: number): void {
   writeTiming(attempt.directory, timing);
 }
 
+/** Records one payment or receiving step. A slow step is reported later and does not, by itself, fail the test. */
+export function notePaymentMilestone(name: string, offsetMs: number, stepMs: number, excerpt: string[]): void {
+  if (!attempt) return;
+  const timing = readTiming(attempt.directory);
+  const milestones = timing.paymentMilestones ?? [];
+  milestones.push({ name, offsetMs, stepMs });
+  timing.paymentMilestones = milestones;
+  const logs = timing.paymentLogExcerpt ?? {};
+  const kept = excerpt.slice(0, 40);
+  logs[name] = kept;
+  timing.paymentLogExcerpt = logs;
+  writeTiming(attempt.directory, timing);
+  const log = path.resolve('artifacts', 'paykit', 'milestones.jsonl');
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  fs.appendFileSync(
+    log,
+    `${JSON.stringify({
+      spec: path.basename(attempt.directory),
+      name,
+      offsetMs,
+      stepMs,
+      excerpt: kept,
+      at: new Date().toISOString(),
+    })}\n`,
+  );
+}
+
 /** Stores a short redacted logcat excerpt next to the auth duration. */
 export function noteAuthLogExcerpt(journey: string, lines: string[]): void {
   if (!attempt) return;
@@ -167,17 +200,36 @@ function appendStepSummary(name: string, result: string, time: string, note: str
   fs.appendFileSync(summary, `| ${name} | ${result} | ${time} | ${safeNote} |\n`);
 }
 
+export function logStepPass(name: string, stepMs: number, detail = '', warnMs = STEP_WARN_MS): void {
+  const seconds = Math.max(1, Math.ceil(stepMs / 1000));
+  const slow = stepMs > warnMs;
+  const thresholdSeconds = Math.ceil(warnMs / 1000);
+  const note = detail.replace(/\s+/g, ' ').trim();
+  const suffix = `${slow ? ' WARN slow' : ''}${note ? `: ${note}` : ''}`;
+  console.log(`STEP ${name} PASS (${seconds}s)${suffix}`);
+  if (slow) console.log(`::warning::${name} took ${seconds}s (threshold ${thresholdSeconds}s).`);
+  appendStepSummary(name, slow ? 'WARN slow' : 'PASS', `${seconds}s`, note || (slow ? `over ${thresholdSeconds}s` : ''));
+}
+
+export function logStepWarn(name: string, stepMs: number, detail: string): void {
+  const seconds = Math.max(1, Math.ceil(stepMs / 1000));
+  const note = detail.replace(/\s+/g, ' ').trim();
+  console.log(`STEP ${name} WARN (${seconds}s): ${note}`);
+  console.log(`::warning::${name}: ${note}`);
+  appendStepSummary(name, 'WARN', `${seconds}s`, note);
+}
+
 /** One line in the log and one row in the job summary. A thrown error stays a failure. */
-export async function runStep<T>(name: string, action: () => Promise<T>): Promise<T> {
+export async function runStep<T>(
+  name: string,
+  action: () => Promise<T>,
+  noteFrom?: (result: T) => string,
+  options?: { warnMs?: number },
+): Promise<T> {
   const started = Date.now();
   try {
     const result = await action();
-    const elapsed = Date.now() - started;
-    const seconds = Math.max(1, Math.ceil(elapsed / 1000));
-    const slow = elapsed > STEP_WARN_MS;
-    console.log(slow ? `STEP ${name} PASS (${seconds}s) WARN slow` : `STEP ${name} PASS (${seconds}s)`);
-    if (slow) console.log(`::warning::${name} took ${seconds}s (threshold 30s).`);
-    appendStepSummary(name, slow ? 'WARN slow' : 'PASS', `${seconds}s`, slow ? 'over 30s' : '');
+    logStepPass(name, Date.now() - started, noteFrom?.(result) ?? '', options?.warnMs);
     return result;
   } catch (error) {
     const seconds = Math.max(1, Math.ceil((Date.now() - started) / 1000));
@@ -198,6 +250,10 @@ async function startAndroidAttempt(videoSize?: string): Promise<void> {
   });
 }
 
+export function isAndroidRecording(): boolean {
+  return Boolean(attempt?.androidStarted);
+}
+
 /** Starts the emulator recording and stores the wall-clock time once Appium reports it running. */
 export async function startAndroidRecording(): Promise<void> {
   if (!attempt) return;
@@ -210,10 +266,16 @@ export async function startAndroidRecording(): Promise<void> {
     );
     await startAndroidAttempt();
   }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  attempt.androidFile = `android-${stamp}.mp4`;
   attempt.androidStarted = true;
+  const startedAtMs = Date.now();
   const timing = readTiming(attempt.directory);
-  timing.androidStartedAtMs = Date.now();
+  timing.androidStartedAtMs ??= startedAtMs;
   timing.android = attempt.androidFile;
+  const segments = timing.androidSegments ?? [];
+  segments.push({ file: attempt.androidFile, startedAtMs, label: 'Bitkit' });
+  timing.androidSegments = segments;
   writeTiming(attempt.directory, timing);
 }
 
@@ -232,11 +294,17 @@ export function noteSyncMarker(name: string, atMs = Date.now()): void {
 /** Stops the emulator recording, if one is running, and writes the mp4. Safe to call twice. */
 export async function stopAndroidRecording(): Promise<void> {
   if (!attempt?.androidStarted) return;
+  const endedAtMs = Date.now();
   const timing = readTiming(attempt.directory);
-  if (typeof timing.androidEndedAtMs !== 'number') {
-    timing.androidEndedAtMs = Date.now();
-    writeTiming(attempt.directory, timing);
+  timing.androidEndedAtMs = endedAtMs;
+  const segments = timing.androidSegments ?? [];
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    if (segments[index].file === attempt.androidFile && !segments[index].endedAtMs) {
+      segments[index].endedAtMs = endedAtMs;
+      break;
+    }
   }
+  writeTiming(attempt.directory, timing);
   const { directory, androidFile } = attempt;
   const payload: unknown = await driver.stopRecordingScreen();
   attempt.androidStarted = false;
@@ -260,8 +328,13 @@ const REDACTION_PAD_AFTER_MS = 3_000;
 function recordingStartedAt(surface: 'browser' | 'android'): number | undefined {
   if (!attempt) return undefined;
   const timing = readTiming(attempt.directory);
-  const value = surface === 'browser' ? timing.browserStartedAtMs : timing.androidStartedAtMs;
-  return typeof value === 'number' ? value : undefined;
+  if (surface === 'android') {
+    return typeof timing.androidStartedAtMs === 'number' ? timing.androidStartedAtMs : undefined;
+  }
+  // Each profile has its own file. A cut must be measured from that file, not the first one.
+  const segmentStart = timing.browserSegments?.at(-1)?.startedAtMs;
+  if (typeof segmentStart === 'number') return segmentStart;
+  return typeof timing.browserStartedAtMs === 'number' ? timing.browserStartedAtMs : undefined;
 }
 
 function browserFileForRedaction(): string {

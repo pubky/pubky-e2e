@@ -6,7 +6,8 @@ import { authorisePubkyLink } from './bitkit-auth';
  * starts at openPubkyChoice(), which is a different entry from an incoming signup_grant.
  */
 export async function authoriseSignupInBitkit(link: string, profileName: string, page?: Page): Promise<void> {
-  // A new wallet usually opens Create Profile. Staging can also finish the grant
-  // on the web profile step, so either result can continue.
-  await authorisePubkyLink(link, profileName, { page, journey: 'signup' });
+  const kind = await authorisePubkyLink(link, profileName, { page, journey: 'signup' });
+  if (kind !== 'new-signup') {
+    throw new Error(`Expected new-signup flow for fresh wallet SMS signup, got "${kind}".`);
+  }
 }

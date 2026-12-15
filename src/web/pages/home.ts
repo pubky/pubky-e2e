@@ -28,29 +28,44 @@ export async function createHomePost(page: Page, content: string): Promise<void>
   );
 
   const card = page.locator('[data-cy="timeline-posts"] [data-cy="post-card"]').filter({ hasText: content });
-  const appeared = await card
-    .first()
-    .waitFor({ state: 'visible', timeout: 45_000 })
-    .then(() => true)
-    .catch(() => false);
-  if (appeared) return;
-
   const newer = page.locator('[data-cy="new-posts-button"]');
-  if (await newer.isVisible().catch(() => false)) {
+  const cardReady = card.waitFor({ state: 'visible', timeout: 45_000 }).catch(() => undefined);
+  const newerReady = newer.waitFor({ state: 'visible', timeout: 45_000 }).catch(() => undefined);
+  await Promise.race([cardReady, newerReady]);
+  if ((await card.count()) === 0 && (await newer.isVisible().catch(() => false))) {
     await newer.click();
   }
-  await card.first().waitFor({ state: 'visible', timeout: 30_000 });
+  try {
+    await card.waitFor({ state: 'visible', timeout: 30_000 });
+  } catch (error) {
+    const count = await card.count().catch(() => 0);
+    throw new Error(`Timeline matched ${count} post cards for "${content}" (expected exactly 1).`, { cause: error });
+  }
+  const cardCount = await card.count();
+  if (cardCount !== 1) {
+    throw new Error(`Timeline matched ${cardCount} post cards for "${content}" (expected exactly 1).`);
+  }
 }
 
-/** Clicks the profile copy control and returns whatever the app wrote to the clipboard. */
+/** Clicks the profile copy control and returns the valid 52-char pubky written to the clipboard. */
 export async function copyProfilePublicKey(page: Page): Promise<string> {
   await page.locator('[data-cy="header-nav-profile-btn"]').click();
   await page.locator('[data-testid="profile-page-header"]').waitFor({ state: 'visible', timeout: 30_000 });
   await page.evaluate('window.__copied = ""');
   await page.locator('[data-cy="profile-copy-pubkey-btn"]').click();
   const copied = (await readCopiedText(page)).trim();
-  if (!copied.startsWith('pubky')) {
-    throw new Error('Profile copy did not yield a pubky string.');
+  if (!/^pubky[0-9a-z]{52}$/.test(copied)) {
+    throw new Error(`Profile copy did not yield a valid pubky public key (got length ${copied.length}).`);
   }
   return copied;
+}
+
+/** Verifies the profile page header displays the expected profile name. */
+export async function assertProfileName(page: Page, expectedName: string): Promise<void> {
+  const header = page.locator('[data-testid="profile-page-header"]');
+  await header.waitFor({ state: 'visible', timeout: 30_000 });
+  const text = (await header.innerText()).replace(/\s+/g, ' ').trim();
+  if (!text.includes(expectedName)) {
+    throw new Error(`Profile header did not display "${expectedName}". Header said: ${text.slice(0, 160)}`);
+  }
 }

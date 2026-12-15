@@ -40,7 +40,7 @@ export async function launchStagingBrowser(options: {
   baseUrl: string;
   username: string;
   password: string;
-  /** When set, the context records a 960x540 video flushed to this file on close. */
+  /** When set, the context records a 1024x720 video (matching the 1280x900 viewport aspect ratio) flushed to this file on close. */
   recordVideoTo?: { directory: string; browserFile: string };
   /** Reopens a signed-in seller session without asking Bitkit again. */
   storageState?: string;
@@ -60,7 +60,7 @@ export async function launchStagingBrowser(options: {
     permissions: ['clipboard-read', 'clipboard-write'],
     ...(options.storageState ? { storageState: options.storageState } : {}),
     ...(videoScratch
-      ? { recordVideo: { dir: videoScratch, size: { width: 960, height: 540 } } }
+      ? { recordVideo: { dir: videoScratch, size: { width: 1024, height: 720 } } }
       : {}),
   });
   if (options.recordVideoTo) noteBrowserRecordingStart(Date.now());

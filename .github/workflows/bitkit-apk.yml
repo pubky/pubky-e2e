@@ -97,7 +97,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Resolved $KIND \`$REF\` to \`$SHA\`. Release \`$RELEASE_TAG\`." >> "$GITHUB_STEP_SUMMARY"
           if gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -qx 'bitkit_e2e.apk'; then
-            if [ "$prerelease" = "true" ]; then
+            if [ "$prerelease" = "true" ] && [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
               gh release edit "$RELEASE_TAG" --prerelease --latest=false
             fi
             echo "build=false" >> "$GITHUB_OUTPUT"
@@ -168,7 +168,7 @@ jobs:
         run: ./gradlew :app:assembleDevDebug
 
       - name: Publish the APK
-        if: steps.plan.outputs.build == 'true'
+        if: steps.plan.outputs.build == 'true' && github.event_name != 'pull_request'
         env:
           BITKIT_TAG: ${{ steps.plan.outputs.bitkit_tag }}
           BITKIT_SHA: ${{ steps.plan.outputs.bitkit_sha }}
