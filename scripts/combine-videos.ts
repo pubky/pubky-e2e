@@ -89,12 +89,26 @@ function anchorFile(source: Segment, fallbackEnd?: number): Anchored | undefined
   return anchorSource({ ...source, endedAtMs: source.endedAtMs ?? fallbackEnd }, mediaMs);
 }
 
-function hstack(left: string, right: string, output: string, font: string | undefined): boolean {
+const SEPARATOR_WIDTH = 4;
+
+function hstack(
+  left: string,
+  right: string,
+  output: string,
+  font: string | undefined,
+  height: number,
+  separatorWidth = SEPARATOR_WIDTH,
+): boolean {
   const label = (text: string, input: string, out: string): string => {
     if (!font) return `[${input}]null[${out}]`;
     return `[${input}]drawtext=fontfile='${font.replace(/:/g, '\\:')}':text='${text}':x=16:y=16:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.45:boxborderw=8[${out}]`;
   };
-  const filter = `${label('pubky-app (Chromium)', '0:v', 'left')};${label('Bitkit (Android)', '1:v', 'right')};[left][right]hstack=inputs=2[v]`;
+  const filter = [
+    label('pubky-app (Chromium)', '0:v', 'left'),
+    label('Bitkit (Android)', '1:v', 'right'),
+    `color=c=0x333333:s=${separatorWidth}x${height}:r=15,format=yuv420p[sep]`,
+    '[left][sep][right]hstack=inputs=3:shortest=1[v]',
+  ].join(';');
   const result = spawnSync(
     'ffmpeg',
     [
@@ -129,7 +143,7 @@ function removeRawRecordings(directory: string): void {
   }
 }
 
-function combineSpec(directory: string): void {
+async function combineSpec(directory: string): Promise<void> {
   try {
     const timing = readTiming(path.join(directory, 'timing.json'));
     if (!timing) return;
@@ -183,7 +197,7 @@ function combineSpec(directory: string): void {
       const endMs = Math.max(...browsers.map((browser) => browser.endMs));
       const spans = timelineSpans(originMs, endMs, cuts);
       const browserWidth = sideWidth(browsers[0].file, height);
-      renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, font });
+      await renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, half: 'B', font });
       return;
     }
     if (browsers.length === 0) {
@@ -192,7 +206,7 @@ function combineSpec(directory: string): void {
       const endMs = Math.max(...androids.map((segment) => segment.endMs));
       const spans = timelineSpans(originMs, endMs, cuts);
       const androidWidth = sideWidth(androids[0].file, height);
-      renderTimeline({ inputs: androids, spans, output: androidOut, width: androidWidth, height, font });
+      await renderTimeline({ inputs: androids, spans, output: androidOut, width: androidWidth, height, half: 'M', font });
       return;
     }
     const originMs = timelineOrigin(androids[0].startMs, timing.revealAtMs, cuts);
@@ -203,8 +217,8 @@ function combineSpec(directory: string): void {
     const spans = timelineSpans(originMs, endMs, cuts);
     const androidWidth = sideWidth(androids[0].file, height);
     const browserWidth = sideWidth(browsers[0].file, height);
-    const androidOk = renderTimeline({ inputs: androids, spans, output: androidOut, width: androidWidth, height, font });
-    const browserOk = renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, font });
+    const androidOk = await renderTimeline({ inputs: androids, spans, output: androidOut, width: androidWidth, height, half: 'M', font });
+    const browserOk = await renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, half: 'B', font });
     if (!androidOk || !browserOk) {
       throw new Error(`${path.basename(directory)}: the shared timeline could not be rendered, so the recordings were not published.`);
     }
@@ -220,7 +234,7 @@ function combineSpec(directory: string): void {
       );
     }
     const output = path.join(directory, `${path.basename(directory)}.mp4`);
-    if (!hstack(browserOut, androidOut, output, font)) {
+    if (!hstack(browserOut, androidOut, output, font, height, SEPARATOR_WIDTH)) {
       throw new Error(`${path.basename(directory)}: the combined video was not written.`);
     }
     const markers = (timing.syncMarkers ?? []).map((marker) => ({
@@ -234,6 +248,7 @@ function combineSpec(directory: string): void {
         endMs,
         height,
         leftWidth: browserWidth,
+        separatorWidth: SEPARATOR_WIDTH,
         rightWidth: androidWidth,
         androidLagMs: androids[0].lagMs,
         markers,
@@ -245,7 +260,7 @@ function combineSpec(directory: string): void {
   }
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const root = path.resolve(process.argv[2] ?? 'artifacts/videos');
   if (!fs.existsSync(root)) {
     warn(`No video directory at ${root}. Skipping combination.`);
@@ -259,7 +274,7 @@ function main(): void {
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     try {
-      combineSpec(path.join(root, entry.name));
+      await combineSpec(path.join(root, entry.name));
     } catch (error) {
       const message = error instanceof Error ? error.message : 'unknown error';
       warn(message);
@@ -277,9 +292,7 @@ function runOk(command: string): boolean {
   return result.status === 0 && !result.error;
 }
 
-try {
-  main();
-} catch (error) {
+void main().catch((error) => {
   console.error(error instanceof Error ? error.message : 'Video combination failed.');
   process.exit(1);
-}
+});
