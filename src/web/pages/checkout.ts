@@ -339,6 +339,7 @@ export async function keepOnlyThisListing(page: Page, title: string): Promise<st
 export type PayFromCartOptions = {
   title?: string;
   expectedSats?: number;
+  latestPaymentConfig?: () => string | undefined;
 };
 
 /** Clicks the cart's checkout control, verifies the summary, selects Bitcoin, and clicks Pay. */
@@ -399,22 +400,35 @@ export async function payFromCart(page: Page, options?: PayFromCartOptions): Pro
   ]);
   const methodWaitMs = Date.now() - methodWaitStartedAt;
   const methodWaitSec = Math.max(1, Math.ceil(methodWaitMs / 1000));
+  const paymentMethodDiagnostics = async (): Promise<string> => {
+    const sectionText = (await withProbeTimeout(paymentSection.innerText({ timeout: PROBE_TIMEOUT_MS }), ''))
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 300);
+    const latestConfig = options?.latestPaymentConfig?.();
+    const parts: string[] = [];
+    if (latestConfig) parts.push(`Latest payment-config: ${latestConfig}`);
+    if (sectionText) parts.push(`Payment method section said: ${sectionText}`);
+    return parts.join(' | ');
+  };
   if (methodOutcome === 'methods-retry') {
+    const diag = await paymentMethodDiagnostics();
     throw new Error(
-      `Checkout failed to load seller payment options (marketplace-checkout-methods-retry shown after ${methodWaitSec}s).`,
+      `Checkout failed to load seller payment options (marketplace-checkout-methods-retry shown after ${methodWaitSec}s).${diag ? ` ${diag}` : ''}`,
     );
   }
   if (methodOutcome === 'paykit-outage') {
     const outageText = (await withProbeTimeout(paykitOutage.innerText({ timeout: PROBE_TIMEOUT_MS }), '')).replace(/\s+/g, ' ').trim();
+    const diag = await paymentMethodDiagnostics();
     throw new Error(
-      `Checkout reported Paykit outage (checkout-paykit-outage) after ${methodWaitSec}s: ${outageText || 'outage notice'}`,
+      `Checkout reported Paykit outage (checkout-paykit-outage) after ${methodWaitSec}s: ${outageText || 'outage notice'}.${diag ? ` ${diag}` : ''}`,
     );
   }
   if (methodOutcome === 'timeout') {
-    const sectionText = (await withProbeTimeout(paymentSection.innerText({ timeout: PROBE_TIMEOUT_MS }), '')).replace(/\s+/g, ' ').trim().slice(0, 300);
-    const excerpt = sectionText || (await diagnosticShopExcerpt(page, 300));
+    const diag = await paymentMethodDiagnostics();
+    const fallback = diag || `Page said: ${await diagnosticShopExcerpt(page, 300)}`;
     throw new Error(
-      `Checkout payment method did not appear within ${Math.round(paymentMethodTimeoutMs / 1000)}s (marketplace-checkout-method-paykit not visible). Payment method section said: ${excerpt}`,
+      `Checkout payment method did not appear within ${Math.round(paymentMethodTimeoutMs / 1000)}s (marketplace-checkout-method-paykit not visible). ${fallback}`,
     );
   }
   if (methodWaitMs > 15_000) {

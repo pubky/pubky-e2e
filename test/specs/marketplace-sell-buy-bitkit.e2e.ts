@@ -26,6 +26,7 @@ import { RUN_ID } from '../../src/lib/run';
 import { keepAppiumAlive } from '../../src/lib/session';
 import { recordingFor, runStep } from '../../src/lib/videos';
 import { launchStagingBrowser, type StagingBrowser } from '../../src/web/browser';
+import { attachPaymentConfigLogger } from '../../src/web/payment-config-log';
 import {
   clickBuyOnce,
   keepOnlyThisListing,
@@ -251,6 +252,7 @@ describe('Marketplace sell and buy in Bitkit', () => {
 
       const orderLimit = paymentStepTimeoutMs(ORDER_PAID_TIMEOUT_MS);
       const stopTrace = watchCheckout(buyer.page);
+      const buyerPaymentConfig = attachPaymentConfigLogger(buyer.page, 'buyer');
       try {
         await runStep('buyer: add to cart', async () => {
           const added = await withBrowser(() => clickBuyOnce(buyer.page, env.pubkyAppBaseUrl, listing.listingPath));
@@ -265,10 +267,15 @@ describe('Marketplace sell and buy in Bitkit', () => {
         }, (how) => how);
         await runStep('buyer: open checkout', async () => {
           await snapshotActivityBeforePayment();
-          const approval = await withBrowser(() => payFromCart(buyer.page, { title, expectedSats: LISTING_SATS }));
+          const checkoutOpts = {
+            title,
+            expectedSats: LISTING_SATS,
+            latestPaymentConfig: buyerPaymentConfig.latest,
+          };
+          const approval = await withBrowser(() => payFromCart(buyer.page, checkoutOpts));
           if (!approval) return 'pay clicked';
           await approveShopLink(buyer.page, approval, title);
-          const second = await withBrowser(() => payFromCart(buyer.page, { title, expectedSats: LISTING_SATS }));
+          const second = await withBrowser(() => payFromCart(buyer.page, checkoutOpts));
           if (second) {
             throw new Error('Checkout asked Bitkit to approve purchases again after approval.');
           }
@@ -279,6 +286,7 @@ describe('Marketplace sell and buy in Bitkit', () => {
           return 'Bitkit payment after Pay';
         }, (how) => how);
       } finally {
+        buyerPaymentConfig.stop();
         stopTrace();
       }
       await runStep('buyer: tx check', () => notePurchaseActivity(LISTING_SATS), (how) => how);

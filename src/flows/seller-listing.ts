@@ -13,6 +13,7 @@ import { notePaymentMilestone, runStep } from '../lib/videos';
 import type { StagingBrowser } from '../web/browser';
 import { copyProfilePublicKey } from '../web/pages/home';
 import { diagnosticShopExcerpt } from '../web/diagnostics';
+import { attachPaymentConfigLogger, logSellerPaymentConfigDiagnostic } from '../web/payment-config-log';
 import { startSignUp } from '../web/pages/landing';
 import { chooseBitkit, copySignupGrant, finishOnboarding, submitSmsCode, waitForProfileStep } from '../web/pages/onboarding';
 import {
@@ -199,6 +200,7 @@ export async function signInSellerAndPublish(
   );
 
   let stopKeepAlive: (() => void) | undefined;
+  const sellerPaymentConfig = attachPaymentConfigLogger(web.page, 'seller');
   try {
     stopKeepAlive = keepAppiumAlive();
     await runStep(`${logPrefix}: connect receiving`, async () => {
@@ -218,6 +220,10 @@ export async function signInSellerAndPublish(
         },
       );
     }, (note) => note);
+
+    if (sellerPaymentConfig.count() === 0) {
+      await logSellerPaymentConfigDiagnostic(web.page, webSellerPubky, logPrefix);
+    }
 
     await runStep(`${logPrefix}: payment method wait`, () => waitForPaymentMethod(web, logPrefix), (note) => note);
 
@@ -244,6 +250,7 @@ export async function signInSellerAndPublish(
     await runStep(`${logPrefix}: verify public`, () => assertPublicListing(web, listing.listingUrl, title));
     return listing;
   } finally {
+    sellerPaymentConfig.stop();
     stopKeepAlive?.();
   }
 }
