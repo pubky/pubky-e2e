@@ -3,9 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 /**
- * Fails when the two halves of a combined video disagree by more than a second.
- * A clock that cannot be read, or a caption OCR misses, is a warning when another
- * sample on that video already agreed.
+ * Fails when the two halves of a combined video disagree by more than a second,
+ * when any clock sample is unreadable, or when any expected sync marker is missing.
  */
 
 type Timeline = {
@@ -29,10 +28,16 @@ function durationSeconds(file: string): number | undefined {
   return Number.isFinite(value) ? value : undefined;
 }
 
-function clockSeconds(text: string, strict = false): number | undefined {
+export function clockSeconds(text: string, strict = false): number | undefined {
   const match = (strict ? /(\d{2}):(\d{2}):(\d{2})/ : /(\d{1,2}):(\d{2}):(\d{2})/).exec(text);
   if (!match) return undefined;
-  return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const seconds = Number(match[3]);
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
+    return undefined;
+  }
+  return hours * 3600 + minutes * 60 + seconds;
 }
 
 function frameAt(video: string, seconds: number, crop: string, whitelist = false): string {
@@ -48,12 +53,37 @@ function frameAt(video: string, seconds: number, crop: string, whitelist = false
   return (text.stdout ?? '').replace(/\s+/g, ' ').trim();
 }
 
-/** The wide crop reads a clock on a dark screen. A menu can cover its left side, so the right edge is tried next. */
+/**
+ * Reads the drawn UTC clock at an exact timestamp using three crop/scale passes on
+ * the same frame and returns the majority reading (never sampling a later timestamp).
+ */
 function readClock(video: string, seconds: number, x: number, y: number): number | undefined {
-  const wide = clockSeconds(frameAt(video, seconds, `crop=220:56:${Math.max(0, x)}:${Math.max(0, y)}`));
-  if (wide !== undefined) return wide;
-  const tight = `crop=150:56:${Math.max(0, x + 70)}:${Math.max(0, y)},scale=450:168:flags=neighbor`;
-  return clockSeconds(frameAt(video, seconds, tight, true), true);
+  const baseX = Math.max(0, x);
+  const baseY = Math.max(0, y);
+  const readings: number[] = [];
+  const passes: Array<{ crop: string; whitelist: boolean; strict: boolean }> = [
+    { crop: `crop=220:56:${baseX}:${baseY},scale=660:168:flags=neighbor`, whitelist: true, strict: true },
+    { crop: `crop=150:56:${Math.max(0, x + 70)}:${baseY},scale=450:168:flags=neighbor`, whitelist: true, strict: true },
+    { crop: `crop=220:56:${baseX}:${baseY},scale=440:112:flags=lanczos`, whitelist: false, strict: false },
+  ];
+  for (const pass of passes) {
+    const value = clockSeconds(frameAt(video, seconds, pass.crop, pass.whitelist), pass.strict);
+    if (value !== undefined) readings.push(value);
+  }
+  if (readings.length === 0) return undefined;
+  const counts = new Map<number, number>();
+  for (const value of readings) {
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  let best = readings[0];
+  let bestCount = 0;
+  for (const [value, count] of counts) {
+    if (count > bestCount) {
+      best = value;
+      bestCount = count;
+    }
+  }
+  return best;
 }
 
 function daySeconds(value: number): number {
@@ -66,6 +96,12 @@ function clocksDiffer(left: number, right: number): number {
   return Math.min(delta, 24 * 3600 - delta);
 }
 
+const BITKIT_MARKER_MATCHERS: Record<string, RegExp> = {
+  'authorize-visible': /authori[sz](?:e|ing)|staging\.pubky\.app/i,
+  'buyer-authorize-visible': /authori[sz](?:e|ing)|staging\.pubky\.app/i,
+  'payment-slider-visible': /swipe\s+to\s+pay|payment\s+request|show\s+details/i,
+};
+
 function checkVideo(video: string, timeline: Timeline): string[] {
   const failures: string[] = [];
   const duration = durationSeconds(video);
@@ -76,47 +112,23 @@ function checkVideo(video: string, timeline: Timeline): string[] {
     return [`${path.basename(video)} has no duration, so its clocks were not checked.`];
   }
   const y = height - 58;
-  const missed: string[] = [];
-  let compared = 0;
   for (const ratio of [0.2, 0.55, 0.85]) {
     const at = Math.max(0.4, duration * ratio);
     const left = readClock(video, at, leftWidth - 230, y);
     const right = readClock(video, at, leftWidth + rightWidth - 230, y);
     if (left === undefined || right === undefined) {
-      missed.push(`${path.basename(video)}: could not read both clocks at ${at.toFixed(1)}s.`);
+      failures.push(`${path.basename(video)}: could not read both clocks at ${at.toFixed(1)}s.`);
       continue;
     }
-    compared += 1;
-    let delta = clocksDiffer(left, right);
-    if (delta > 1 && at + 1 < duration) {
-      const leftRetry = readClock(video, at + 1, leftWidth - 230, y);
-      const rightRetry = readClock(video, at + 1, leftWidth + rightWidth - 230, y);
-      if (leftRetry !== undefined && rightRetry !== undefined) {
-        const retryDelta = clocksDiffer(leftRetry, rightRetry);
-        if (retryDelta <= 1) {
-          console.log(`${path.basename(video)} at ${at.toFixed(1)}s: initial OCR read differed by ${delta}s, confirmed ${retryDelta}s at ${(at + 1).toFixed(1)}s.`);
-          delta = retryDelta;
-        }
-      }
-    }
+    const delta = clocksDiffer(left, right);
     console.log(`${path.basename(video)} at ${at.toFixed(1)}s: browser clock and Bitkit clock differ by ${delta}s.`);
     if (delta > 1) {
       failures.push(`${path.basename(video)}: the halves differ by ${delta}s at ${at.toFixed(1)}s.`);
     }
   }
-  for (const line of missed) {
-    if (compared > 0) console.log(`::warning::${line}`);
-    else failures.push(line);
-  }
+
   const wholeLeft = `crop=${leftWidth}:${height}:0:0`;
   const wholeRight = `crop=${rightWidth}:${height}:${leftWidth}:0,scale=iw*2:ih*2`;
-  const bitkitMarkerMatchers: Record<string, RegExp> = {
-    'authorize-visible': /authori[sz]e|pubky|staging\.pubky/i,
-    'buyer-authorize-visible': /authori[sz]e|pubky|staging\.pubky/i,
-    'payment-slider-visible': /swipe|pay|confirm|send|sat/i,
-  };
-  let bitkitMarkersExpected = 0;
-  let bitkitMarkersConfirmed = 0;
   for (const marker of timeline.markers ?? []) {
     const at = marker.outputMs / 1000;
     if (at < 0 || at > duration) {
@@ -127,22 +139,18 @@ function checkVideo(video: string, timeline: Timeline): string[] {
     if (marker.name === 'auth-link-copied') {
       const seen = samples.some((sample) => /copied|authentication link|sign in/i.test(frameAt(video, sample, wholeLeft)));
       const line = `${path.basename(video)}: ${marker.name} ${seen ? 'is on the browser half' : 'was not read on the browser half'} at ${at.toFixed(1)}s.`;
-      console.log(seen ? line : `::warning::${line}`);
+      console.log(line);
+      if (!seen) failures.push(line);
     }
-    const matcher = bitkitMarkerMatchers[marker.name];
+    const matcher = BITKIT_MARKER_MATCHERS[marker.name];
     if (matcher) {
-      bitkitMarkersExpected += 1;
       const seen = samples.some((sample) => matcher.test(frameAt(video, sample, wholeRight)));
-      if (seen) bitkitMarkersConfirmed += 1;
       const line = `${path.basename(video)}: ${marker.name} ${seen ? 'is on the Bitkit half' : 'was not read on the Bitkit half'} at ${at.toFixed(1)}s.`;
-      console.log(seen ? line : `::warning::${line}`);
+      console.log(line);
+      if (!seen) failures.push(line);
     }
   }
-  if (bitkitMarkersExpected > 0 && bitkitMarkersConfirmed === 0) {
-    failures.push(
-      `${path.basename(video)}: none of the ${bitkitMarkersExpected} Bitkit pixel-level sync marker(s) were visible within ±1s of their wall-clock timestamps.`,
-    );
-  }
+
   const markers = timeline.markers ?? [];
   for (let index = 1; index < markers.length; index += 1) {
     const first = markers[0];
@@ -177,15 +185,24 @@ function main(): void {
   }
   const root = path.resolve(process.argv[2] ?? 'artifacts/videos');
   if (!fs.existsSync(root)) {
-    console.log('No video directory. Nothing to align.');
-    return;
+    throw new Error(`Video directory ${root} does not exist.`);
+  }
+  const specs = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  if (specs.length === 0) {
+    throw new Error(`No spec video directories were found in ${root}.`);
   }
   const failures: string[] = [];
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
+  for (const entry of specs) {
     const video = path.join(root, entry.name, `${entry.name}.mp4`);
     const timelineFile = path.join(root, entry.name, 'timeline.json');
-    if (!fs.existsSync(video) || !fs.existsSync(timelineFile)) continue;
+    if (!fs.existsSync(video)) {
+      failures.push(`${entry.name} is missing its combined video (${video}).`);
+      continue;
+    }
+    if (!fs.existsSync(timelineFile)) {
+      failures.push(`${entry.name} is missing timeline.json (${timelineFile}).`);
+      continue;
+    }
     const timeline = JSON.parse(fs.readFileSync(timelineFile, 'utf8')) as Timeline;
     failures.push(...checkVideo(video, timeline));
   }
@@ -196,9 +213,11 @@ function main(): void {
   throw new Error(failures.join('\n'));
 }
 
-try {
-  main();
-} catch (error) {
-  console.error(error instanceof Error ? error.message : 'Video sync check failed.');
-  process.exit(1);
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename)) {
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : 'Video alignment check failed.');
+    process.exit(1);
+  }
 }

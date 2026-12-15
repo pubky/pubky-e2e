@@ -94,12 +94,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Check required secrets
+        env:
+          PROTONVPN_WG_CONFIG: ${{ secrets.PROTONVPN_WG_CONFIG }}
         run: |
           set -euo pipefail
           required=(STAGING_BASIC_AUTH_USER STAGING_BASIC_AUTH_PASS STAGING_SMS_NUMBER STAGING_SMS_CODE)
           case "$MOCHA_GREP" in
             *signup*) ;;
-            *) required+=(BITKIT_SELLER_SEED) ;;
+            *) required+=(BITKIT_SELLER_SEED BITKIT_BUYER_SEED BLOCKTANK_REGTEST_AUTH PROTONVPN_WG_CONFIG) ;;
           esac
           missing=()
           for name in "${required[@]}"; do

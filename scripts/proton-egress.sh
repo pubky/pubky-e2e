@@ -6,7 +6,11 @@
 set -euo pipefail
 
 if [ -z "${PROTONVPN_WG_CONFIG:-}" ]; then
-  echo "PROTONVPN_WG_CONFIG is not set. Skipping the Proton tunnel. marketplace-sell-buy-bitkit will be skipped."
+  if [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    echo "PROTONVPN_WG_CONFIG is not set on CI. Failing instead of silently skipping marketplace-sell-buy-bitkit." >&2
+    exit 1
+  fi
+  echo "PROTONVPN_WG_CONFIG is not set. Skipping the Proton tunnel locally."
   echo "::warning::PROTONVPN_WG_CONFIG is not set. marketplace-sell-buy-bitkit will be skipped."
   if [ -n "${GITHUB_ENV:-}" ]; then
     echo "SELLER_SKIP_REASON=PROTONVPN_WG_CONFIG is not set, so marketplace-sell-buy-bitkit is skipped." >> "$GITHUB_ENV"

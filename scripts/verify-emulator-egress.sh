@@ -40,8 +40,12 @@ for _attempt in 1 2 3 4 5; do
 done
 
 if [ -z "$country" ]; then
-  echo "Emulator country check had no curl or wget result. marketplace-sell-buy-bitkit still checks the shop client-region."
+  echo "::warning::Emulator country check had no curl or wget result after 5 probes."
   printf '%s\n' 'Emulator country check had no curl or wget result.' > artifacts/diagnostics/emulator-exit.txt
+  if [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    echo "Emulator egress probe failed on CI despite curl/wget being available." >&2
+    exit 1
+  fi
   exit 0
 fi
 
