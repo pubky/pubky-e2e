@@ -1,5 +1,6 @@
 import type { FrameLocator, Page } from 'playwright-core';
-import { copyShopAuthLinkFromFrames, firstPubkyAuthHref } from './auth-link';
+import { diagnosticAllFramesExcerpt, diagnosticShopExcerpt } from '../diagnostics';
+import { copyShopAuthLinkFromFrames, firstPubkyAuthHref, liveFrames, withProbeTimeout } from './auth-link';
 
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -13,8 +14,13 @@ export function shopFrame(page: Page): FrameLocator {
 export async function openShopPath(page: Page, baseUrl: string, shopPath: string): Promise<FrameLocator> {
   const url = new URL(shopPath.startsWith('/') ? shopPath : `/${shopPath}`, baseUrl);
   await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await page.locator('iframe[src*="/shop-embed"]').waitFor({ state: 'visible', timeout: 90_000 });
   const frame = shopFrame(page);
-  await frame.locator('body').waitFor({ state: 'visible', timeout: 90_000 });
+  const ready = frame
+    .getByTestId('marketplace-section-nav')
+    .or(frame.getByRole('main'))
+    .or(frame.getByRole('heading').first());
+  await ready.first().waitFor({ state: 'visible', timeout: 90_000 });
   return frame;
 }
 
@@ -24,28 +30,21 @@ export async function copyShopAuthLink(page: Page): Promise<string> {
 }
 
 async function frameHasApprovalLink(page: Page): Promise<boolean> {
-  for (const frame of page.frames()) {
+  for (const frame of liveFrames(page)) {
     const href = await firstPubkyAuthHref(frame);
     if (href?.startsWith('pubkyauth:')) return true;
     const button = frame.locator(
       'button[aria-label="Copy authentication link"], button[aria-label="Copy authorization link"]',
     );
-    if ((await button.count().catch(() => 0)) > 0) return true;
+    if ((await withProbeTimeout(button.count(), 0, 500)) > 0) return true;
   }
   return false;
 }
 
-async function shopVisibleText(page: Page): Promise<string> {
-  const parts = await Promise.all(
-    page.frames().map((frame) => frame.locator('body').innerText({ timeout: 1_000 }).catch(() => '')),
-  );
-  return parts.join(' ').replace(/\s+/g, ' ').trim();
-}
-
 export async function bitcoinReceivingStatus(page: Page): Promise<string> {
   const bitcoin = shopFrame(page).locator('[data-testid="payment-method-status-bitcoin"]');
-  if (!(await bitcoin.isVisible().catch(() => false))) return '';
-  return (await bitcoin.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!(await withProbeTimeout(bitcoin.isVisible(), false, 500))) return '';
+  return (await withProbeTimeout(bitcoin.innerText({ timeout: 1_000 }), '')).replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 /** Exact match for the connected status pill; rejects "disconnected", "not connected", etc. */
@@ -76,7 +75,7 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     await ready.first().waitFor({ state: 'visible', timeout: 60_000 });
   } catch {
     const country = await clientRegion(page);
-    const snippet = (await frame.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 240);
+    const snippet = await diagnosticShopExcerpt(page, 240);
     throw new Error(`Shop settings did not offer Bitkit setup. Edge country ${country}. Visible text: ${snippet}`);
   }
 
@@ -93,8 +92,8 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     console.log('Shop Bitcoin method is already connected.');
     return 'already';
   }
-  const visible = await shopVisibleText(page);
-  console.log(`Shop settings excerpt: ${visible.slice(0, 300)}`);
+  const visible = await diagnosticAllFramesExcerpt(page, 300);
+  console.log(`Shop settings excerpt: ${visible}`);
 
   if (await selling.isVisible().catch(() => false)) {
     await selling.click();
@@ -140,8 +139,8 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     }
     if (isBitcoinConnected(await bitcoinReceivingStatus(page))) return 'already';
     if (await frameHasApprovalLink(page)) return 'needs-approval';
-    const after = await shopVisibleText(page);
-    console.log(`Shop settings after Enable selling: ${after.slice(0, 300)}`);
+    const after = await diagnosticAllFramesExcerpt(page, 300);
+    console.log(`Shop settings after Enable selling: ${after}`);
     throw new Error('Shop did not connect Bitcoin and did not show a Bitkit approval link.');
   }
 

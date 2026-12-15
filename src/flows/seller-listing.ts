@@ -12,6 +12,7 @@ import { keepAppiumAlive } from '../lib/session';
 import { notePaymentMilestone, runStep } from '../lib/videos';
 import type { StagingBrowser } from '../web/browser';
 import { copyProfilePublicKey } from '../web/pages/home';
+import { diagnosticShopExcerpt } from '../web/diagnostics';
 import { startSignUp } from '../web/pages/landing';
 import { chooseBitkit, copySignupGrant, finishOnboarding, submitSmsCode, waitForProfileStep } from '../web/pages/onboarding';
 import {
@@ -259,22 +260,26 @@ export async function assertPublicListing(web: StagingBrowser, listingUrl: strin
     });
     const page = await guest.newPage();
     await page.goto(listingUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    await page.locator('iframe[src*="/shop-embed"]').waitFor({ state: 'visible', timeout: 60_000 });
     const frame = page.frameLocator('iframe[src*="/shop-embed"]');
-    await frame.locator('body').waitFor({ state: 'visible', timeout: 60_000 });
     const heading = frame.locator('[data-testid="listing-detail-title"], h1').filter({ hasText: title }).first();
     try {
       await heading.waitFor({ state: 'visible', timeout: 90_000 });
     } catch (error) {
-      const excerpt = (await frame.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 240);
+      const excerpt = await diagnosticShopExcerpt(page, 240);
       const pathname = new URL(page.url()).pathname;
       throw new Error(`Public listing ${pathname} did not show heading "${title}". Page said: ${excerpt || 'nothing'}`, {
         cause: error,
       });
     }
-    const bodyText = (await frame.locator('body').innerText().catch(() => '')).replace(/(?<=\d)[\s,]+(?=\d)/g, '');
-    if (!new RegExp(`(?:^|\\D)${LISTING_PRICE_SATS}(?:\\D|$)`).test(bodyText)) {
-      throw new Error(`Public listing ${listingUrl} did not display price ${LISTING_PRICE_SATS} sats.`);
-    }
+    const pricePattern = new RegExp(`^\\s*₿?\\s*${LISTING_PRICE_SATS.replace(/(\d)(?=(\d{3})+$)/g, '$1[,\\s\\u00a0\\u202f]?')}\\s*sats?\\s*$`, 'i');
+    const priceElement = frame
+      .locator('[data-testid="listing-detail-price"]')
+      .or(frame.getByRole('main').getByText(pricePattern))
+      .first();
+    await priceElement.waitFor({ state: 'visible', timeout: 30_000 });
+    const digitalBadge = frame.getByTestId('marketplace-listing-digital-badge');
+    await digitalBadge.waitFor({ state: 'visible', timeout: 15_000 });
     const buy = frame.getByRole('button', { name: /^buy$/i });
     await buy.waitFor({ state: 'visible', timeout: 30_000 });
     if (await buy.isDisabled()) {

@@ -35,8 +35,11 @@ export type AddToCartObservation = {
   listingOpenAt: string;
   buyVisibleAt: string;
   buyClickedAt: string;
+  badgeSeenAt?: string;
   outcomeAt: string;
   openToBuyVisibleMs: number;
+  buyClickToBadgeSeenMs?: number;
+  badgeSeenToReturnMs?: number;
   buyClickToOutcomeMs: number;
   outcome: 'cart-badge' | 'approval-dialog' | 'timeout';
   requests: ShopRequestObservation[];
@@ -349,7 +352,8 @@ export function formatPaykitFindingsMarkdown(report: PaykitLatencyReport): strin
       '### Add-to-cart timing (observations)',
       '',
       `- Listing open → Buy visible: **${fmtSec(cart.openToBuyVisibleMs)}** (\`${cart.listingOpenAt}\` → \`${cart.buyVisibleAt}\`)`,
-      `- Buy click → ${cart.outcome}: **${fmtSec(cart.buyClickToOutcomeMs)}** (\`${cart.buyClickedAt}\` → \`${cart.outcomeAt}\`)`,
+      `- Buy click → badge seen: **${fmtSec(cart.buyClickToBadgeSeenMs)}** (\`${cart.badgeSeenAt ?? 'n/a'}\`; badge → step return: ${fmtSec(cart.badgeSeenToReturnMs)})`,
+      `- Buy click → ${cart.outcome} (step return): **${fmtSec(cart.buyClickToOutcomeMs)}** (\`${cart.buyClickedAt}\` → \`${cart.outcomeAt}\`)`,
     );
     if (cart.requests.length > 0) {
       lines.push(

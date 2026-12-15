@@ -1,8 +1,11 @@
 import type { Frame, FrameLocator, Locator, Page, Response } from 'playwright-core';
 import { noteAddToCartObservation, type ShopRequestObservation } from '../../lib/paykit-latency';
 import { redactShopRequestPath } from '../../lib/paykit-trace';
-import { tryReadShopAuthLinkFromFrames } from './auth-link';
+import { diagnosticShopExcerpt } from '../diagnostics';
+import { liveFrames, tryReadShopAuthLinkFromFrames, withProbeTimeout } from './auth-link';
 import { copyShopAuthLink, openShopPath, shopFrame } from './shop';
+
+const PROBE_TIMEOUT_MS = 1_000;
 
 /**
  * Specific selectors for the pubky-marketplace purchase-approval / Bitkit connect dialog.
@@ -17,13 +20,16 @@ export const APPROVAL_DIALOG_SELECTOR = [
 ].join(', ');
 
 export async function isApprovalDialogVisibleInFrame(frame: Frame): Promise<boolean> {
-  if (await frame.locator(APPROVAL_DIALOG_SELECTOR).first().isVisible().catch(() => false)) {
+  if (typeof frame.isDetached === 'function' && frame.isDetached()) return false;
+  const url = typeof frame.url === 'function' ? frame.url() : 'https://staging.pubky.app/shop-embed';
+  if (!url || url === 'about:blank' || url.startsWith('about:')) return false;
+  if (await withProbeTimeout(frame.locator(APPROVAL_DIALOG_SELECTOR).first().isVisible(), false, PROBE_TIMEOUT_MS)) {
     return true;
   }
   const heading = frame
     .getByRole('dialog')
     .getByRole('heading', { name: /^(enable|approve) purchases$/i });
-  return heading.first().isVisible().catch(() => false);
+  return withProbeTimeout(heading.first().isVisible(), false, PROBE_TIMEOUT_MS);
 }
 
 function isShopApiRequest(rawUrl: string): boolean {
@@ -32,55 +38,101 @@ function isShopApiRequest(rawUrl: string): boolean {
   return /shop-embed|marketplace|homeserver|nexus|httprelay|paykit|\/pub\/|\/priv\/|\/api\//i.test(rawUrl);
 }
 
-async function frameText(page: Page): Promise<string> {
-  const frame = shopFrame(page);
-  return (await frame.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
-}
-
 function shopShows(page: Page, fragment: string): boolean {
   if (page.url().includes(fragment)) return true;
-  return page.frames().some((frame) => frame.url().includes(fragment));
+  return liveFrames(page).some((frame) => frame.url().includes(fragment));
 }
 
 /** The section-nav badge is absent when the cart is empty. */
 async function cartBadgeCount(page: Page): Promise<number> {
   const badge = shopFrame(page).getByTestId('marketplace-section-nav-cart-badge');
-  if (!(await badge.isVisible().catch(() => false))) return 0;
-  const text = (await badge.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+  if (!(await withProbeTimeout(badge.isVisible(), false, 500))) return 0;
+  const text = (await withProbeTimeout(badge.innerText({ timeout: PROBE_TIMEOUT_MS }), '')).replace(/\s+/g, ' ').trim();
   const count = Number.parseInt(text, 10);
   return Number.isFinite(count) ? count : 0;
 }
 
+export type BuyOutcomeResult = {
+  approvalLink?: string;
+  badgeSeenAtMs?: number;
+};
+
 /**
- * Buy adds the variant and stays on the listing. The shop raises the cart badge.
- * A purchase session that is not approved yet opens the specific Bitkit approval
- * dialog instead, and only that dialog extends the 10s wait to 45s.
+ * Event-driven outcome wait after clicking Buy.
+ * Races the cart badge reaching beforeCount + 1 against the specific approval dialog
+ * becoming visible (10s). Extends to 45s and reads the auth link ONLY if the approval
+ * dialog wins the race. No per-frame probe may inherit the 30s page default timeout.
  */
-async function outcomeAfterBuy(page: Page, beforeCount: number): Promise<string | undefined> {
+export async function outcomeAfterBuy(page: Page, beforeCount: number): Promise<BuyOutcomeResult> {
   const started = Date.now();
-  let deadline = started + 10_000;
-  let choseBitkit = false;
-  while (Date.now() < deadline) {
-    if ((await cartBadgeCount(page)) === beforeCount + 1) return undefined;
-    if (shopShows(page, '/marketplace/checkout')) return undefined;
-    for (const frame of page.frames()) {
-      if (await isApprovalDialogVisibleInFrame(frame)) {
-        deadline = Math.max(deadline, started + 45_000);
+  const expectedCount = beforeCount + 1;
+  const frame = shopFrame(page);
+  const badgeTarget = frame
+    .getByTestId('marketplace-section-nav-cart-badge')
+    .filter({ hasText: new RegExp(`^\\s*${expectedCount}\\s*$`) });
+  const dialogTarget = frame
+    .locator(APPROVAL_DIALOG_SELECTOR)
+    .or(frame.getByRole('dialog').getByRole('heading', { name: /^(enable|approve) purchases$/i }))
+    .first();
+
+  type RaceWinner =
+    | { kind: 'badge'; seenAtMs: number }
+    | { kind: 'dialog'; seenAtMs: number }
+    | { kind: 'checkout'; seenAtMs: number }
+    | { kind: 'timeout' };
+
+  let settled = false;
+  const badgeWait: Promise<RaceWinner> = badgeTarget
+    .waitFor({ state: 'visible', timeout: 10_000 })
+    .then(() => ({ kind: 'badge' as const, seenAtMs: Date.now() }))
+    .catch(() => new Promise<RaceWinner>(() => undefined));
+  const dialogWait: Promise<RaceWinner> = dialogTarget
+    .waitFor({ state: 'visible', timeout: 10_000 })
+    .then(() => ({ kind: 'dialog' as const, seenAtMs: Date.now() }))
+    .catch(() => new Promise<RaceWinner>(() => undefined));
+  const checkoutWait: Promise<RaceWinner> = (async () => {
+    const deadline = started + 10_000;
+    while (!settled && Date.now() < deadline) {
+      if (shopShows(page, '/marketplace/checkout')) {
+        return { kind: 'checkout' as const, seenAtMs: Date.now() };
       }
-      const bitkit = frame.getByRole('dialog').getByRole('button', { name: /^bitkit$/i });
-      if (!choseBitkit && (await bitkit.first().isVisible().catch(() => false))) {
-        await bitkit.first().click();
-        choseBitkit = true;
-        deadline = Math.max(deadline, started + 45_000);
-        await page.waitForTimeout(400);
-      }
+      await page.waitForTimeout(200);
     }
-    const link = await tryReadShopAuthLinkFromFrames(page);
-    if (link) return link;
-    await page.waitForTimeout(250);
+    return { kind: 'timeout' as const };
+  })();
+
+  const winner = await Promise.race([badgeWait, dialogWait, checkoutWait]);
+  settled = true;
+
+  if (winner.kind === 'badge') {
+    return { badgeSeenAtMs: winner.seenAtMs };
   }
-  const excerpt = (await frameText(page)).slice(0, 300);
-  throw new Error(`Buy did not increment the cart badge from ${beforeCount} to ${beforeCount + 1}. Page said: ${excerpt}`);
+  if (winner.kind === 'checkout') {
+    return { badgeSeenAtMs: winner.seenAtMs };
+  }
+  if (winner.kind === 'dialog') {
+    const extendedDeadline = started + 45_000;
+    let choseBitkit = false;
+    while (Date.now() < extendedDeadline) {
+      if ((await cartBadgeCount(page)) === expectedCount) {
+        return { badgeSeenAtMs: Date.now() };
+      }
+      for (const liveFrame of liveFrames(page)) {
+        const bitkit = liveFrame.getByRole('dialog').getByRole('button', { name: /^bitkit$/i }).first();
+        if (!choseBitkit && (await withProbeTimeout(bitkit.isVisible(), false, 500))) {
+          await bitkit.click({ timeout: 5_000 });
+          choseBitkit = true;
+          await page.waitForTimeout(400);
+        }
+      }
+      const link = await tryReadShopAuthLinkFromFrames(page);
+      if (link) return { approvalLink: link };
+      await page.waitForTimeout(250);
+    }
+  }
+
+  const excerpt = await diagnosticShopExcerpt(page, 300);
+  throw new Error(`Buy did not increment the cart badge from ${beforeCount} to ${expectedCount}. Page said: ${excerpt}`);
 }
 
 export type ListingCartAdd = {
@@ -92,7 +144,7 @@ export type ListingCartAdd = {
 /**
  * Clicks Buy once. The listing handler adds the item to the cart and does not
  * navigate. Returns a pubkyauth URL when the shop asks Bitkit to approve purchases first.
- * Records split timing observations (open -> Buy visible; Buy click -> badge/dialog)
+ * Records split timing observations (open -> Buy visible; Buy click -> badge seen -> return)
  * and redacted shop network requests made between Buy click and outcome.
  */
 export async function clickBuyOnce(page: Page, baseUrl: string, listingPath: string): Promise<ListingCartAdd> {
@@ -107,7 +159,7 @@ export async function clickBuyOnce(page: Page, baseUrl: string, listingPath: str
     `buyer: ${new Date(buyVisibleAtMs).toISOString()} listing open -> Buy visible: ${(openToBuyVisibleMs / 1000).toFixed(1)}s.`,
   );
   if (await buy.isDisabled()) {
-    const excerpt = (await frameText(page)).slice(0, 300);
+    const excerpt = await diagnosticShopExcerpt(page, 300);
     throw new Error(`Buy stayed disabled. Page said: ${excerpt}`);
   }
   const cartCountBefore = await cartBadgeCount(page);
@@ -125,28 +177,38 @@ export async function clickBuyOnce(page: Page, baseUrl: string, listingPath: str
   };
   page.on('response', onResponse);
   let approvalLink: string | undefined;
+  let badgeSeenAtMs: number | undefined;
   let outcome: 'cart-badge' | 'approval-dialog' | 'timeout' = 'timeout';
   try {
     await buy.click();
-    approvalLink = await outcomeAfterBuy(page, cartCountBefore);
+    const result = await outcomeAfterBuy(page, cartCountBefore);
+    approvalLink = result.approvalLink;
+    badgeSeenAtMs = result.badgeSeenAtMs;
     outcome = approvalLink ? 'approval-dialog' : 'cart-badge';
     return { approvalLink, cartCountBefore };
   } finally {
     page.off('response', onResponse);
     const outcomeAtMs = Date.now();
     const buyClickToOutcomeMs = outcomeAtMs - buyClickedAtMs;
+    const buyClickToBadgeSeenMs = badgeSeenAtMs !== undefined ? badgeSeenAtMs - buyClickedAtMs : undefined;
+    const badgeSeenToReturnMs = badgeSeenAtMs !== undefined ? outcomeAtMs - badgeSeenAtMs : undefined;
     noteAddToCartObservation({
       listingOpenAt: new Date(listingOpenAtMs).toISOString(),
       buyVisibleAt: new Date(buyVisibleAtMs).toISOString(),
       buyClickedAt: new Date(buyClickedAtMs).toISOString(),
+      ...(badgeSeenAtMs !== undefined ? { badgeSeenAt: new Date(badgeSeenAtMs).toISOString() } : {}),
       outcomeAt: new Date(outcomeAtMs).toISOString(),
       openToBuyVisibleMs,
+      ...(buyClickToBadgeSeenMs !== undefined ? { buyClickToBadgeSeenMs } : {}),
+      ...(badgeSeenToReturnMs !== undefined ? { badgeSeenToReturnMs } : {}),
       buyClickToOutcomeMs,
       outcome,
       requests,
     });
     console.log(
-      `buyer: ${new Date(outcomeAtMs).toISOString()} Buy click -> ${outcome}: ${(buyClickToOutcomeMs / 1000).toFixed(1)}s (${requests.length} shop requests).`,
+      `buyer: ${new Date(outcomeAtMs).toISOString()} Buy click -> ${outcome}: ${(buyClickToOutcomeMs / 1000).toFixed(1)}s` +
+        `${buyClickToBadgeSeenMs !== undefined ? ` (badge seen at +${(buyClickToBadgeSeenMs / 1000).toFixed(1)}s, return lag +${((badgeSeenToReturnMs ?? 0) / 1000).toFixed(2)}s)` : ''}` +
+        ` (${requests.length} shop requests).`,
     );
     for (const req of requests.slice(0, 20)) {
       console.log(`buyer: shop net +${(req.elapsedMs / 1000).toFixed(1)}s ${req.method} ${req.path} -> ${req.status}`);
@@ -156,15 +218,29 @@ export async function clickBuyOnce(page: Page, baseUrl: string, listingPath: str
 
 /** After Bitkit approves the purchase session, the stored Buy click adds the item. */
 export async function waitForListingInCart(page: Page, cartCountBefore: number): Promise<void> {
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline) {
-    if ((await cartBadgeCount(page)) === cartCountBefore + 1) return;
-    if (shopShows(page, '/marketplace/cart') || shopShows(page, '/marketplace/checkout')) return;
-    await page.waitForTimeout(250);
-  }
-  const excerpt = (await frameText(page)).slice(0, 300);
+  const expectedCount = cartCountBefore + 1;
+  const badgeTarget = shopFrame(page)
+    .getByTestId('marketplace-section-nav-cart-badge')
+    .filter({ hasText: new RegExp(`^\\s*${expectedCount}\\s*$`) });
+  let settled = false;
+  const badgeWait = badgeTarget
+    .waitFor({ state: 'visible', timeout: 20_000 })
+    .then(() => true)
+    .catch(() => new Promise<boolean>(() => undefined));
+  const navWait = (async () => {
+    const deadline = Date.now() + 20_000;
+    while (!settled && Date.now() < deadline) {
+      if (shopShows(page, '/marketplace/cart') || shopShows(page, '/marketplace/checkout')) return true;
+      await page.waitForTimeout(200);
+    }
+    return false;
+  })();
+  const ok = await Promise.race([badgeWait, navWait]);
+  settled = true;
+  if (ok) return;
+  const excerpt = await diagnosticShopExcerpt(page, 300);
   throw new Error(
-    `The cart badge did not increment from ${cartCountBefore} to ${cartCountBefore + 1} after purchase approval. Page said: ${excerpt}`,
+    `The cart badge did not increment from ${cartCountBefore} to ${expectedCount} after purchase approval. Page said: ${excerpt}`,
   );
 }
 
@@ -182,7 +258,7 @@ export async function openCartFromShop(page: Page, baseUrl: string): Promise<voi
     await page.waitForTimeout(250);
   }
   if (!shopShows(page, '/marketplace/cart')) {
-    const excerpt = (await frameText(page)).slice(0, 300);
+    const excerpt = await diagnosticShopExcerpt(page, 300);
     throw new Error(`The cart did not open. Page said: ${excerpt}`);
   }
 }
@@ -197,11 +273,11 @@ export async function keepOnlyThisListing(page: Page, title: string): Promise<st
   let removed = 0;
   for (;;) {
     const buttons = frame.getByRole('button', { name: /^remove /i });
-    const count = await buttons.count();
+    const count = await withProbeTimeout(buttons.count(), 0, PROBE_TIMEOUT_MS);
     let staleIndex = -1;
     let staleName = '';
     for (let index = 0; index < count; index += 1) {
-      const label = (await buttons.nth(index).getAttribute('aria-label').catch(() => '')) ?? '';
+      const label = (await withProbeTimeout(buttons.nth(index).getAttribute('aria-label', { timeout: 500 }), null, 750)) ?? '';
       if (label !== expected) {
         staleIndex = index;
         staleName = label.replace(/^Remove\s+/i, '') || 'untitled';
@@ -217,23 +293,23 @@ export async function keepOnlyThisListing(page: Page, title: string): Promise<st
       throw new Error('The cart still has items other than this listing.');
     }
   }
-  const lines = await frame.getByRole('button', { name: expected, exact: true }).count();
+  const lines = await withProbeTimeout(frame.getByRole('button', { name: expected, exact: true }).count(), 0, PROBE_TIMEOUT_MS);
   if (lines !== 1) {
-    const excerpt = (await frameText(page)).slice(0, 300);
+    const excerpt = await diagnosticShopExcerpt(page, 300);
     throw new Error(`Cart has ${lines} lines for this listing. Expected one. Page said: ${excerpt}`);
   }
   const decrease = frame.getByRole('button', { name: `Decrease ${title} quantity`, exact: true });
   const explicitQuantity = frame.getByTestId('cart-item-quantity');
-  if (await decrease.isVisible().catch(() => false)) {
+  if (await withProbeTimeout(decrease.isVisible(), false, 500)) {
     const quantityText = decrease.locator('xpath=following-sibling::*[1]');
-    let quantity = Number.parseInt((await quantityText.innerText().catch(() => '')).trim(), 10);
+    let quantity = Number.parseInt((await withProbeTimeout(quantityText.innerText({ timeout: PROBE_TIMEOUT_MS }), '')).trim(), 10);
     const maxClicks = 20;
     for (let attempt = 0; attempt < maxClicks && quantity > 1; attempt += 1) {
       const previous = quantity;
       console.log(`buyer: this listing was in the cart with quantity ${quantity}. Reducing it to 1.`);
       await decrease.click();
       await page.waitForTimeout(300);
-      quantity = Number.parseInt((await quantityText.innerText().catch(() => '')).trim(), 10);
+      quantity = Number.parseInt((await withProbeTimeout(quantityText.innerText({ timeout: PROBE_TIMEOUT_MS }), '')).trim(), 10);
       if (!Number.isFinite(quantity) || quantity >= previous) {
         throw new Error(`Cart quantity for ${title} did not decrease from ${previous} after clicking Decrease.`);
       }
@@ -241,8 +317,8 @@ export async function keepOnlyThisListing(page: Page, title: string): Promise<st
     if (quantity !== 1) {
       throw new Error(`Cart quantity for this listing is ${Number.isFinite(quantity) ? quantity : 'unreadable'}. Expected 1.`);
     }
-  } else if (await explicitQuantity.first().isVisible().catch(() => false)) {
-    const quantity = Number.parseInt((await explicitQuantity.first().innerText().catch(() => '')).trim(), 10);
+  } else if (await withProbeTimeout(explicitQuantity.first().isVisible(), false, 500)) {
+    const quantity = Number.parseInt((await withProbeTimeout(explicitQuantity.first().innerText({ timeout: PROBE_TIMEOUT_MS }), '')).trim(), 10);
     if (quantity !== 1) {
       throw new Error(`Cart quantity for ${title} is ${Number.isFinite(quantity) ? quantity : 'unreadable'}. Expected 1.`);
     }
@@ -265,18 +341,18 @@ export async function payFromCart(page: Page, options?: PayFromCartOptions): Pro
   if (!shopShows(page, '/marketplace/checkout')) {
     const frame = shopFrame(page);
     const checkout = frame.getByTestId('marketplace-cart-checkout');
-    const count = await checkout.count();
+    const count = await withProbeTimeout(checkout.count(), 0, PROBE_TIMEOUT_MS);
     let clicked = false;
     for (let index = 0; index < count; index += 1) {
       const button = checkout.nth(index);
-      if (!(await button.isVisible().catch(() => false))) continue;
-      if (!(await button.isEnabled().catch(() => false))) continue;
+      if (!(await withProbeTimeout(button.isVisible(), false, 500))) continue;
+      if (!(await withProbeTimeout(button.isEnabled({ timeout: 500 }), false, 750))) continue;
       await button.click();
       clicked = true;
       break;
     }
     if (!clicked) {
-      const excerpt = (await frameText(page)).slice(0, 300);
+      const excerpt = await diagnosticShopExcerpt(page, 300);
       throw new Error(`Cart has no checkout button. Page said: ${excerpt}`);
     }
   }
@@ -285,7 +361,7 @@ export async function payFromCart(page: Page, options?: PayFromCartOptions): Pro
     await page.waitForTimeout(250);
   }
   if (!shopShows(page, '/marketplace/checkout')) {
-    const excerpt = (await frameText(page)).slice(0, 300);
+    const excerpt = await diagnosticShopExcerpt(page, 300);
     throw new Error(`Checkout did not open. Page said: ${excerpt}`);
   }
 
@@ -295,7 +371,7 @@ export async function payFromCart(page: Page, options?: PayFromCartOptions): Pro
   await paykit.click();
 
   const connect = checkoutFrame.getByTestId('marketplace-checkout-bitkit-connect');
-  if (await connect.isVisible().catch(() => false)) {
+  if (await withProbeTimeout(connect.isVisible(), false, 500)) {
     await connect.click();
     return copyShopAuthLink(page);
   }
@@ -303,28 +379,34 @@ export async function payFromCart(page: Page, options?: PayFromCartOptions): Pro
   const pay = checkoutFrame.getByTestId('marketplace-checkout-pay');
   await pay.waitFor({ state: 'visible', timeout: 60_000 });
   const ready = Date.now() + 20_000;
-  while (Date.now() < ready && (await pay.isDisabled())) {
-    if (await connect.isVisible().catch(() => false)) {
+  while (Date.now() < ready && (await withProbeTimeout(pay.isDisabled({ timeout: 500 }), true, 750))) {
+    if (await withProbeTimeout(connect.isVisible(), false, 500)) {
       await connect.click();
       return copyShopAuthLink(page);
     }
     await page.waitForTimeout(500);
   }
   if (await pay.isDisabled()) {
-    const reason = (await checkoutFrame.locator('#checkout-pay-reason').innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
-    const excerpt = (await frameText(page)).slice(0, 300);
+    const reason = (await withProbeTimeout(checkoutFrame.locator('#checkout-pay-reason').innerText({ timeout: PROBE_TIMEOUT_MS }), '')).replace(/\s+/g, ' ').trim();
+    const excerpt = await diagnosticShopExcerpt(page, 300);
     throw new Error(`Checkout pay stayed disabled. ${reason || excerpt}`);
   }
-  if (options?.title || options?.expectedSats !== undefined) {
-    const summaryText = await frameText(page);
-    if (options.title && !summaryText.includes(options.title)) {
-      throw new Error(`Checkout summary did not show listing "${options.title}". Page said: ${summaryText.slice(0, 300)}`);
+  if (options?.title) {
+    const itemTitle = checkoutFrame
+      .getByTestId('marketplace-checkout')
+      .getByText(options.title, { exact: false })
+      .first();
+    if (!(await withProbeTimeout(itemTitle.isVisible(), false, 2_000))) {
+      const excerpt = await diagnosticShopExcerpt(page, 300);
+      throw new Error(`Checkout summary did not show listing "${options.title}". Page said: ${excerpt}`);
     }
-    if (options.expectedSats !== undefined) {
-      const compact = summaryText.replace(/(?<=\d)[\s,]+(?=\d)/g, '');
-      if (!new RegExp(`(?:^|\\D)${options.expectedSats}(?:\\D|$)`).test(compact)) {
-        throw new Error(`Checkout summary did not show ${options.expectedSats} sats. Page said: ${summaryText.slice(0, 300)}`);
-      }
+  }
+  if (options?.expectedSats !== undefined) {
+    const summaryCard = checkoutFrame.getByTestId('marketplace-checkout-summary');
+    const summaryText = (await withProbeTimeout(summaryCard.innerText({ timeout: 2_000 }), '')).replace(/(?<=\d)[\s,]+(?=\d)/g, '');
+    if (!new RegExp(`(?:^|\\D)${options.expectedSats}(?:\\D|$)`).test(summaryText)) {
+      const excerpt = await diagnosticShopExcerpt(page, 300);
+      throw new Error(`Checkout summary did not show ${options.expectedSats} sats. Page said: ${excerpt}`);
     }
   }
   await pay.click();
@@ -390,7 +472,7 @@ export async function revealDigitalDeliveryText(page: Page, title: string, expec
     await page.waitForTimeout(500);
   }
   if (!card || !revealButton) {
-    const excerpt = (card ? await card.innerText().catch(() => '') : await frameText(page)).replace(/\s+/g, ' ').trim().slice(0, 300);
+    const excerpt = (card ? await withProbeTimeout(card.innerText({ timeout: PROBE_TIMEOUT_MS }), '') : await diagnosticShopExcerpt(page, 300)).replace(/\s+/g, ' ').trim().slice(0, 300);
     throw new Error(`Reveal text button did not appear inside order card for ${title}. Order said: ${excerpt}`);
   }
   await revealButton.click();
@@ -478,5 +560,5 @@ export async function orderShowsPaid(
 }
 
 export async function ordersExcerpt(page: Page): Promise<string> {
-  return (await frameText(page)).slice(0, 300);
+  return diagnosticShopExcerpt(page, 300);
 }

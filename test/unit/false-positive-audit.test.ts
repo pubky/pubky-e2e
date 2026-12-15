@@ -23,6 +23,7 @@ import {
   APPROVAL_DIALOG_SELECTOR,
   isApprovalDialogVisibleInFrame,
   orderShowsPaid,
+  outcomeAfterBuy,
   revealDigitalDeliveryText,
 } from '../../src/web/pages/checkout';
 import {
@@ -490,6 +491,59 @@ describe('false-positive audit: fail-closed regressions', () => {
         }),
       };
       assert.equal(await isApprovalDialogVisibleInFrame(withEnablePurchasesDialog as never), true);
+    });
+
+    it('resolves outcomeAfterBuy promptly (<1s) even when an unrelated frame hangs forever', async () => {
+      const never = () => new Promise<never>(() => undefined);
+      const hangingFrame = {
+        isDetached: () => false,
+        url: () => 'https://staging.pubky.app/unrelated-frame',
+        locator: () => ({
+          innerText: never,
+          first: () => ({ isVisible: never }),
+          count: never,
+        }),
+        getByRole: () => ({
+          getByRole: () => ({ first: () => ({ isVisible: never }) }),
+        }),
+      };
+
+      const fakePage = {
+        url: () => 'https://staging.pubky.app/shop/marketplace/listing/seller/1',
+        frames: () => [hangingFrame],
+        waitForTimeout: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+        frameLocator: () => ({
+          getByTestId: (id: string) => ({
+            filter: () => ({
+              waitFor: async () => {
+                if (id === 'marketplace-section-nav-cart-badge') {
+                  await new Promise((resolve) => setTimeout(resolve, 40));
+                  return;
+                }
+                return never();
+              },
+            }),
+          }),
+          locator: () => ({
+            or: () => ({
+              first: () => ({
+                waitFor: never,
+              }),
+            }),
+          }),
+          getByRole: () => ({
+            getByRole: () => ({}),
+          }),
+        }),
+      };
+
+      const started = Date.now();
+      const result = await outcomeAfterBuy(fakePage as never, 0);
+      const elapsedMs = Date.now() - started;
+
+      assert.equal(result.approvalLink, undefined);
+      assert.equal(typeof result.badgeSeenAtMs, 'number');
+      assert.ok(elapsedMs < 1_000, `Expected outcomeAfterBuy to finish in <1000ms, took ${elapsedMs}ms`);
     });
   });
 });
