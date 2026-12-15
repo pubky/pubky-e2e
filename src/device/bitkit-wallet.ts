@@ -161,13 +161,42 @@ export function saveBitkitSetupLogcat(): void {
 }
 
 let currentWalletRole: string | undefined;
+let walletHomeAtMs: number | undefined;
 
 export function noteActiveWallet(role: string): void {
   currentWalletRole = role;
+  walletHomeAtMs = Date.now();
 }
 
 export function activeWallet(): string | undefined {
   return currentWalletRole;
+}
+
+/**
+ * Conditionally dismisses Bitkit's delayed UsdtIntro sheet (UsdtIntroSheet.kt:
+ * testTag="UsdtIntro", decline button testTag="UsdtIntroDecline") if it is
+ * currently displayed. Taps UsdtIntroDecline once, asserts UsdtIntro is gone,
+ * and logs a STEP line with whether the sheet appeared and how long after
+ * wallet home. No blind taps, no retries, no generic back presses.
+ */
+export async function dismissUsdtIntroIfShown(journey: string): Promise<boolean> {
+  const sinceHomeMs = walletHomeAtMs !== undefined ? Date.now() - walletHomeAtMs : undefined;
+  const sinceHomeLabel =
+    sinceHomeMs !== undefined ? `${(sinceHomeMs / 1000).toFixed(1)}s after wallet home` : 'wallet home time unknown';
+  const sheetShown = await shown('UsdtIntro');
+  const declineShown = sheetShown || (await shown('UsdtIntroDecline'));
+  if (!declineShown) {
+    console.log(`STEP ${journey}: usdt-intro sheet not shown (${sinceHomeLabel})`);
+    return false;
+  }
+  const decline = elementById('UsdtIntroDecline');
+  if (!(await decline.isDisplayed().catch(() => false))) {
+    throw new Error(`UsdtIntro sheet is visible (${sinceHomeLabel}) but UsdtIntroDecline control is not displayed.`);
+  }
+  await decline.click();
+  await elementById('UsdtIntro').waitForDisplayed({ reverse: true, timeout: 10_000 });
+  console.log(`STEP ${journey}: usdt-intro sheet appeared (${sinceHomeLabel}) and dismissed via UsdtIntroDecline`);
+  return true;
 }
 
 /** The vendored restore calls this only while seed words are on screen. */
