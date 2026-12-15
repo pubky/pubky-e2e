@@ -9,7 +9,7 @@ import {
   typeText,
 } from '@bitkit/helpers/actions';
 import { clearBitkitLogcat, saveAuthWindowLogcat } from './bitkit-log';
-import { noteAuthDuration, noteSyncMarker } from '../lib/videos';
+import { logStepWarn, noteAuthDuration, noteSyncMarker } from '../lib/videos';
 
 /** Staging can sit on Authorizing for over two minutes during identity republishing and still succeed. */
 const AUTH_TIMEOUT_MS = 240_000;
@@ -201,6 +201,9 @@ function commitAuthDuration(elapsedMs: number): void {
   saveAuthWindowLogcat(journey);
   const seconds = Math.ceil(elapsedMs / 1000);
   console.log(`${journey}: pubky auth took ${seconds}s`);
+  if (elapsedMs > 30_000) {
+    logStepWarn(`${journey}: pubky auth slow`, elapsedMs, `Pubky auth took ${seconds}s (limit 240s).`);
+  }
 }
 
 /** Records the Authorize-to-signed-in time once the web has left its auth screen. */

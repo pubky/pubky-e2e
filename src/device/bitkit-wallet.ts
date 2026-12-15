@@ -6,6 +6,7 @@ import { clearBitkitLogcat, readBitkitLogcat, scrubBitkitLog } from './bitkit-lo
 import { diagnosticVisibleRestoreControls } from './diagnostics';
 import {
   isAndroidRecording,
+  logStepWarn,
   markRedaction,
   noteVideoReveal,
   startAndroidRecording,
@@ -210,15 +211,16 @@ export async function restoreWalletFromSeed(seed: string, role = 'wallet'): Prom
   } catch (error) {
     const visible = await visibleControls();
     const excerpt = saveRestoreNote('restore-failed', visible);
+    // Final policy: fail fast on Bitkit's restore error screen (WalletRestoreErrorView / TryAgainButton)
+    // and log it as a Bitkit finding. Never tap Try Again.
     if (visible.includes('TryAgainButton') || (error instanceof Error && error.message.includes('WalletRestoreErrorView'))) {
       const timeoutLine = excerpt.find((line) => /waitForRestoreIfNeeded timeout/i.test(line));
+      const detail = timeoutLine ? ` Logcat: ${timeoutLine}.` : '';
+      const finding = `Bitkit finding (${role}): wallet restore hit WalletRestoreErrorView ("SPENDING BALANCE ERROR", TryAgainButton) while waiting for GetStartedButton (failed fast; never tapping Try Again).${detail}`;
+      console.log(`::warning title=Bitkit restore finding::${finding}`);
       const summary = process.env.GITHUB_STEP_SUMMARY;
       if (summary) {
-        const detail = timeoutLine ? ` Logcat: \`${timeoutLine}\`.` : '';
-        fs.appendFileSync(
-          summary,
-          `- Bitkit evidence (${role}): wallet restore hit \`WalletRestoreErrorView\` ("SPENDING BALANCE ERROR", \`TryAgainButton\`) while waiting for \`GetStartedButton\` (failed fast without retrying).${detail}\n`,
-        );
+        fs.appendFileSync(summary, `- ${finding}\n`);
       }
     }
     throw error;
@@ -231,6 +233,14 @@ export async function restoreWalletFromSeed(seed: string, role = 'wallet'): Prom
     }
   }
   noteActiveWallet(role);
+  const restoreDurationMs = Date.now() - restoreStartedAt;
+  if (restoreDurationMs > 60_000) {
+    logStepWarn(
+      `${role}: restore wallet slow`,
+      restoreDurationMs,
+      `Bitkit wallet restore took ${Math.ceil(restoreDurationMs / 1000)}s (limit 300s).`,
+    );
+  }
   const visible = await visibleControls();
   saveRestoreNote('restore-ok', visible);
 }

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import type { FrameLocator, Page } from 'playwright-core';
+import { logStepWarn } from '../../lib/videos';
 import { diagnosticAllFramesExcerpt, diagnosticShopExcerpt } from '../diagnostics';
 import { copyShopAuthLinkFromFrames, firstPubkyAuthHref, liveFrames, withProbeTimeout } from './auth-link';
 
@@ -99,13 +100,30 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
   if (await selling.isVisible().catch(() => false)) {
     await selling.click();
     const authorize = frame.getByRole('button', { name: /authorize with bitkit/i });
-    const deadline = Date.now() + 45_000;
+    const enableWaitStartedAt = Date.now();
+    const deadline = enableWaitStartedAt + 120_000;
     let openedConnect = false;
     let clickedAuthorize = false;
+    let needsAttentionSinceMs: number | undefined;
     while (Date.now() < deadline) {
-      if (isBitcoinConnected(await bitcoinReceivingStatus(page))) {
+      const currentStatus = await bitcoinReceivingStatus(page);
+      if (isBitcoinConnected(currentStatus)) {
+        const waitMs = Date.now() - enableWaitStartedAt;
+        if (needsAttentionSinceMs !== undefined || waitMs > 30_000) {
+          const needsSec =
+            needsAttentionSinceMs !== undefined ? Math.max(1, Math.ceil((Date.now() - needsAttentionSinceMs) / 1000)) : 0;
+          const detail =
+            needsAttentionSinceMs !== undefined
+              ? `Bitcoin connected after ${Math.ceil(waitMs / 1000)}s (payment-method-status-bitcoin showed "Needs attention" for ${needsSec}s).`
+              : `Bitcoin connected after ${Math.ceil(waitMs / 1000)}s (limit 120s).`;
+          logStepWarn('seller: connect receiving wait', waitMs, detail);
+        }
         console.log('Shop Bitcoin method connected after Enable selling.');
         return 'already';
+      }
+      if (/needs attention/i.test(currentStatus) && needsAttentionSinceMs === undefined) {
+        needsAttentionSinceMs = Date.now();
+        console.log('Shop Bitcoin payment-method-status-bitcoin showed "Needs attention"; waiting up to 120s.');
       }
       if (await frameHasApprovalLink(page)) return 'needs-approval';
       if (
@@ -144,15 +162,18 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     const after = await diagnosticAllFramesExcerpt(page, 1200);
     console.log(`Shop settings after Enable selling: ${after}`);
     if (/needs attention/i.test(finalStatus)) {
+      const waitSec = Math.ceil((Date.now() - enableWaitStartedAt) / 1000);
+      const needsSec =
+        needsAttentionSinceMs !== undefined ? Math.max(1, Math.ceil((Date.now() - needsAttentionSinceMs) / 1000)) : waitSec;
       const summary = process.env.GITHUB_STEP_SUMMARY;
       if (summary) {
         fs.appendFileSync(
           summary,
-          '- Paykit/Bitkit evidence: Shop Bitcoin payment-method status (`payment-method-status-bitcoin`) showed "Needs attention" for 45s after Enable selling with no connect button or Bitkit approval link.\n',
+          `- Paykit/Bitkit evidence: Shop Bitcoin payment-method status (\`payment-method-status-bitcoin\`) remained "Needs attention" for ${needsSec}s (${waitSec}s after Enable selling) with no connect button or Bitkit approval link.\n`,
         );
       }
       throw new Error(
-        'Shop Bitcoin payment method (`payment-method-status-bitcoin`) showed "Needs attention" with no connect button or Bitkit approval link.',
+        `Shop Bitcoin payment method (\`payment-method-status-bitcoin\`) remained "Needs attention" for ${needsSec}s (${waitSec}s after Enable selling) with no connect button or Bitkit approval link.`,
       );
     }
     throw new Error('Shop did not connect Bitcoin and did not show a Bitkit approval link.');

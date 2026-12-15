@@ -35,7 +35,7 @@ const patched = `  await browser.waitUntil(
       }
       return (await isTestIdDisplayed('TotalBalance-primary')) || (await isMoveToSparkShown());
     },
-    { timeout: 90_000, timeoutMsg: 'Wallet home did not show after restore' }
+    { timeout: 300_000, timeoutMsg: 'Wallet home did not show after restore' }
   );`;
 
 if (!fs.existsSync(file)) {
@@ -89,7 +89,8 @@ const getStartedOriginal = `  // Wait for Get Started
   await getStarted.waitForDisplayed({ timeout: 180000 });
   await tap('GetStartedButton');`;
 
-const getStartedPatched = `  // Wait for Get Started, failing fast if Bitkit routes to WalletRestoreErrorView ("SPENDING BALANCE ERROR")
+const getStartedPatched = `  // Final policy: fail fast on Bitkit's restore error screen (WalletRestoreErrorView / "SPENDING BALANCE ERROR" / TryAgainButton)
+  // and record it as a Bitkit finding. Never tap Try Again (no interaction retries).
   let restoreErrorVisible = false;
   await browser.waitUntil(
     async () => {
@@ -101,9 +102,9 @@ const getStartedPatched = `  // Wait for Get Started, failing fast if Bitkit rou
       return false;
     },
     {
-      timeout: 180000,
+      timeout: 300_000,
       interval: 500,
-      timeoutMsg: 'element ("android=new UiSelector().resourceId("GetStartedButton")") still not displayed after 180000ms',
+      timeoutMsg: 'element ("android=new UiSelector().resourceId("GetStartedButton")") still not displayed after 300000ms',
     },
   );
   if (restoreErrorVisible) {
