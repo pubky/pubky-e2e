@@ -396,6 +396,13 @@ describe('false-positive audit: fail-closed regressions', () => {
       const block = await listingPublishBlock(page);
       assert.equal(block, 'no-method');
     });
+
+    it('scopes assertPublicListing price fallback to the h1 detail header (not whole frame)', () => {
+      const sellerListingSource = fs.readFileSync(path.resolve('src', 'flows', 'seller-listing.ts'), 'utf8');
+      assert.equal(sellerListingSource.includes("heading.locator('xpath=..')"), true);
+      assert.equal(sellerListingSource.includes("frame.locator('p').filter({ hasText: pricePattern })"), false);
+      assert.equal(sellerListingSource.includes("detailHeader.locator('p').filter({ hasText: pricePattern })"), true);
+    });
   });
 
   describe('video sync OCR matchers and clock validation (verified against scripts/check-video-sync.ts)', () => {

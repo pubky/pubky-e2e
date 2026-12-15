@@ -9,6 +9,7 @@ import {
   typeText,
 } from '@bitkit/helpers/actions';
 import { clearBitkitLogcat, saveAuthWindowLogcat } from './bitkit-log';
+import { revealWalletHome } from './bitkit-wallet';
 import { logStepWarn, noteAuthDuration, noteSyncMarker } from '../lib/videos';
 
 /** Staging can sit on Authorizing for over two minutes during identity republishing and still succeed. */
@@ -280,6 +281,7 @@ export async function authorisePubkyLink(
   pendingPage = context?.page;
   logger.setLevel('webdriver', 'silent');
   try {
+    await revealWalletHome(10_000);
     await enterAddressViaScanPrompt(link, { acceptCameraPermission: false });
   } finally {
     logger.setLevel('webdriver', 'info');

@@ -289,11 +289,14 @@ export async function assertPublicListing(web: StagingBrowser, listingUrl: strin
       );
     }
     // Request data-testid="marketplace-listing-price" on pubky-marketplace MarketplaceListing.tsx:490.
+    // Fallback is scoped to the <h1> title's immediate detail header wrapper (MarketplaceListing.tsx:444-529)
+    // so related listings in MarketplaceSimilarItems (line 880) with the same price cannot match.
     const formattedSats = LISTING_PRICE_SATS.replace(/(\d)(?=(\d{3})+$)/g, '$1[,\\s\\u00a0\\u202f]?');
     const pricePattern = new RegExp(`^\\s*₿?\\s*${formattedSats}(\\s*sats?)?\\s*$`, 'i');
+    const detailHeader = heading.locator('xpath=..');
     const priceElement = frame
       .locator('[data-testid="marketplace-listing-price"]')
-      .or(frame.locator('p').filter({ hasText: pricePattern }));
+      .or(detailHeader.locator('p').filter({ hasText: pricePattern }));
     try {
       await priceElement.waitFor({ state: 'visible', timeout: 30_000 });
     } catch (error) {
