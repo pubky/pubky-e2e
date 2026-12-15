@@ -19,6 +19,8 @@ const FORBIDDEN_PATTERNS: Array<{ name: string; regex: RegExp }> = [
   { name: "innerText/textContent('body'|'html')", regex: /\b(?:innerText|textContent)\(\s*['"](?:body|html|:root)['"]\s*\)/ },
   { name: '.content()', regex: /\.\s*content\s*\(\s*\)/ },
   { name: 'getPageSource()', regex: /\bgetPageSource\s*\(\s*\)/ },
+  { name: 'bare [role="alert"] CSS locator', regex: /\blocator\s*\(\s*['"`][^'"`]*\[role\s*=\s*['"]?alert['"]?\][^'"`]*['"`]\s*\)/ },
+  { name: "bare getByRole('alert') without name", regex: /\bgetByRole\s*\(\s*['"]alert['"]\s*\)/ },
 ];
 
 function collectTsFiles(dir: string): string[] {
