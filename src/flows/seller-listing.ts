@@ -272,10 +272,12 @@ export async function assertPublicListing(web: StagingBrowser, listingUrl: strin
         cause: error,
       });
     }
-    const pricePattern = new RegExp(`^\\s*₿?\\s*${LISTING_PRICE_SATS.replace(/(\d)(?=(\d{3})+$)/g, '$1[,\\s\\u00a0\\u202f]?')}\\s*sats?\\s*$`, 'i');
+    // Request data-testid="marketplace-listing-price" on pubky-marketplace MarketplaceListing.tsx:490.
+    const formattedSats = LISTING_PRICE_SATS.replace(/(\d)(?=(\d{3})+$)/g, '$1[,\\s\\u00a0\\u202f]?');
+    const pricePattern = new RegExp(`^\\s*₿?\\s*${formattedSats}(\\s*sats?)?\\s*$`, 'i');
     const priceElement = frame
-      .locator('[data-testid="listing-detail-price"]')
-      .or(frame.getByRole('main').getByText(pricePattern))
+      .locator('[data-testid="marketplace-listing-price"], [data-testid="listing-detail-price"]')
+      .or(frame.locator('p').filter({ hasText: pricePattern }))
       .first();
     await priceElement.waitFor({ state: 'visible', timeout: 30_000 });
     const digitalBadge = frame.getByTestId('marketplace-listing-digital-badge');
