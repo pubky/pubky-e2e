@@ -134,10 +134,16 @@ for host in ifconfig.co staging.pubky.app; do
 done
 
 set +e
-geo_http="$(curl -sS --max-time 25 -o /tmp/geo-country.txt -w '%{http_code}' https://ifconfig.co/country-iso 2>/tmp/geo-err.txt)"
+geo_http="$(curl -4 -sS --max-time 25 -o /tmp/geo-country.txt -w '%{http_code}' https://ifconfig.co/country-iso 2>/tmp/geo-err.txt)"
 geo_status=$?
 set -e
-echo "Geolocation curl exit ${geo_status}, HTTP ${geo_http:-none}."
+geo_curl_country="$(tr -d '\r\n ' < /tmp/geo-country.txt 2>/dev/null || true)"
+if printf '%s' "$geo_curl_country" | grep -Eq '^[A-Za-z]{2}$'; then
+  geo_curl_country="$(printf '%s' "$geo_curl_country" | tr '[:lower:]' '[:upper:]')"
+else
+  geo_curl_country="unread"
+fi
+echo "Geolocation curl exit ${geo_status}, HTTP ${geo_http:-none}, country ${geo_curl_country} (IPv4 via ifconfig.co)."
 if [ -s /tmp/geo-err.txt ]; then
   sed -E 's/[0-9]{1,3}(\.[0-9]{1,3}){3}/[ip]/g' /tmp/geo-err.txt
 fi

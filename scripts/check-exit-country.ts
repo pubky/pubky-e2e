@@ -1,21 +1,39 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fetchShopCountry, normaliseCountry, sellingBlockReason } from '../src/lib/exit-country';
+import {
+  detectIpFamily,
+  fetchShopCountry,
+  formatEgressSummary,
+  type GeoResult,
+  normaliseCountry,
+  parseWireguardIntendedCountry,
+  sellingBlockReason,
+} from '../src/lib/exit-country';
 
-async function geoCountry(): Promise<string | undefined> {
-  const endpoints = ['https://ifconfig.co/country-iso', 'https://ipinfo.io/country', 'https://api.country.is/'];
-  for (const endpoint of endpoints) {
+const GEO_ENDPOINTS: ReadonlyArray<{ service: string; url: string; countryField: string }> = [
+  { service: 'ifconfig.co', url: 'https://ifconfig.co/json', countryField: 'country_iso' },
+  { service: 'ipinfo.io', url: 'https://ipinfo.io/json', countryField: 'country' },
+  { service: 'api.country.is', url: 'https://api.country.is/', countryField: 'country' },
+];
+
+async function geoCountry(): Promise<GeoResult | undefined> {
+  for (const endpoint of GEO_ENDPOINTS) {
     try {
-      const response = await fetch(endpoint, { signal: AbortSignal.timeout(20_000) });
+      const response = await fetch(endpoint.url, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(20_000),
+      });
       if (!response.ok) continue;
-      const text = await response.text();
-      if (text.trim().startsWith('{')) {
-        const parsed = JSON.parse(text) as { country?: unknown };
-        if (typeof parsed.country === 'string') return normaliseCountry(parsed.country);
-        continue;
-      }
-      const trimmed = text.trim();
-      if (/^[A-Za-z]{2}$/.test(trimmed)) return normaliseCountry(trimmed);
+      const parsed = (await response.json()) as Record<string, unknown>;
+      const rawCountry = parsed[endpoint.countryField];
+      if (typeof rawCountry !== 'string') continue;
+      const country = normaliseCountry(rawCountry);
+      if (!/^[A-Z]{2}$/.test(country)) continue;
+      return {
+        country,
+        service: endpoint.service,
+        ipFamily: detectIpFamily(parsed.ip),
+      };
     } catch {
       // Try the next endpoint. None of these bodies are logged.
     }
@@ -23,24 +41,42 @@ async function geoCountry(): Promise<string | undefined> {
   return undefined;
 }
 
+function readCurlGeoCountry(filePath = '/tmp/geo-country.txt'): string | undefined {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8').trim();
+    const country = normaliseCountry(raw);
+    return /^[A-Z]{2}$/.test(country) ? country : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function main(): Promise<void> {
   const shop = await fetchShopCountry();
   const geo = await geoCountry();
-  console.log(`Shop client-region: ${shop || 'unread'}`);
-  console.log(`Geolocation: ${geo ?? 'unread'}`);
+  const curlCountry = readCurlGeoCountry();
+  const wireguardCountry = parseWireguardIntendedCountry(process.env.PROTONVPN_WG_CONFIG);
+
+  const shopText = shop || 'unread';
+  const geoText = geo ? `${geo.country} via ${geo.service} over ${geo.ipFamily}` : 'unread';
+  const diagnosticLines = [
+    `VPN exit as seen by staging (decides the selling block): ${shopText}`,
+    `Public IP-geo databases (diagnostic only, often wrong for VPN IPs): ${geoText}`,
+    `Geolocation curl (/tmp/geo-country.txt): ${curlCountry ?? 'unread'}`,
+    `WireGuard config intended country: ${wireguardCountry ?? 'not stated in config'}`,
+  ];
+
+  for (const line of diagnosticLines) {
+    console.log(line);
+  }
+
   const diagnostics = path.resolve('artifacts', 'diagnostics');
   fs.mkdirSync(diagnostics, { recursive: true });
-  fs.writeFileSync(
-    path.join(diagnostics, 'exit-country.txt'),
-    `Shop client-region: ${shop || 'unread'}\nGeolocation: ${geo ?? 'unread'}\n`,
-  );
+  fs.writeFileSync(path.join(diagnostics, 'exit-country.txt'), `${diagnosticLines.join('\n')}\n`);
 
   const summary = process.env.GITHUB_STEP_SUMMARY;
   if (summary) {
-    fs.appendFileSync(
-      summary,
-      `## Proton egress\n\nShop client-region: ${shop || 'unread'}. Geolocation: ${geo ?? 'unread'}.\n`,
-    );
+    fs.appendFileSync(summary, formatEgressSummary({ shop, geo, wireguardCountry }));
   }
 
   const shopProblem = sellingBlockReason(shop, 'Shop client-region');
@@ -49,11 +85,13 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   if (geo) {
-    const geoProblem = sellingBlockReason(geo, 'Geolocation');
+    const geoProblem = sellingBlockReason(geo.country, 'Geolocation');
     if (geoProblem) {
-      console.error(`${geoProblem} The shop edge is ${shop}, which is what staging uses for the selling hold.`);
-    } else if (geo !== shop) {
-      console.error(`Geolocation is ${geo} and the shop edge is ${shop}.`);
+      console.error(
+        `${geoProblem} (${geo.service} over ${geo.ipFamily}). The shop edge is ${shop}, which is what staging uses for the selling hold.`,
+      );
+    } else if (geo.country !== shop) {
+      console.error(`Geolocation is ${geo.country} (${geo.service} over ${geo.ipFamily}) and the shop edge is ${shop}.`);
     }
   } else {
     console.error('Geolocation endpoint did not answer. The shop edge country was accepted.');
