@@ -1,6 +1,36 @@
-import type { FrameLocator, Locator, Page } from 'playwright-core';
+import type { Frame, FrameLocator, Locator, Page, Response } from 'playwright-core';
+import { noteAddToCartObservation, type ShopRequestObservation } from '../../lib/paykit-latency';
+import { redactShopRequestPath } from '../../lib/paykit-trace';
 import { tryReadShopAuthLinkFromFrames } from './auth-link';
 import { copyShopAuthLink, openShopPath, shopFrame } from './shop';
+
+/**
+ * Specific selectors for the pubky-marketplace purchase-approval / Bitkit connect dialog.
+ * Never matches listing-page copy such as a "Copy link" share button outside the dialog.
+ */
+export const APPROVAL_DIALOG_SELECTOR = [
+  '[data-testid="session-approval-disclosure"]',
+  '[data-testid="buyer-bitkit-account"]',
+  '[role="dialog"] a[href^="pubkyauth:"]',
+  '[role="dialog"] button[aria-label="Copy authentication link"]',
+  '[role="dialog"] button[aria-label="Copy authorization link"]',
+].join(', ');
+
+export async function isApprovalDialogVisibleInFrame(frame: Frame): Promise<boolean> {
+  if (await frame.locator(APPROVAL_DIALOG_SELECTOR).first().isVisible().catch(() => false)) {
+    return true;
+  }
+  const heading = frame
+    .getByRole('dialog')
+    .getByRole('heading', { name: /^(enable|approve) purchases$/i });
+  return heading.first().isVisible().catch(() => false);
+}
+
+function isShopApiRequest(rawUrl: string): boolean {
+  if (/\.(js|css|png|jpe?g|gif|webp|svg|woff2?|ico|map)(\?|$)/i.test(rawUrl)) return false;
+  if (/\/_next\/static\//i.test(rawUrl)) return false;
+  return /shop-embed|marketplace|homeserver|nexus|httprelay|paykit|\/pub\/|\/priv\/|\/api\//i.test(rawUrl);
+}
 
 async function frameText(page: Page): Promise<string> {
   const frame = shopFrame(page);
@@ -23,8 +53,8 @@ async function cartBadgeCount(page: Page): Promise<number> {
 
 /**
  * Buy adds the variant and stays on the listing. The shop raises the cart badge.
- * A purchase session that is not approved yet opens a Bitkit dialog instead, and
- * that dialog is the only reason this waits longer.
+ * A purchase session that is not approved yet opens the specific Bitkit approval
+ * dialog instead, and only that dialog extends the 10s wait to 45s.
  */
 async function outcomeAfterBuy(page: Page, beforeCount: number): Promise<string | undefined> {
   const started = Date.now();
@@ -34,13 +64,12 @@ async function outcomeAfterBuy(page: Page, beforeCount: number): Promise<string 
     if ((await cartBadgeCount(page)) === beforeCount + 1) return undefined;
     if (shopShows(page, '/marketplace/checkout')) return undefined;
     for (const frame of page.frames()) {
-      const text = await frame.locator('body').innerText().catch(() => '');
-      if (/enable purchases|approve purchases|waiting for approval|copy link/i.test(text)) {
+      if (await isApprovalDialogVisibleInFrame(frame)) {
         deadline = Math.max(deadline, started + 45_000);
       }
-      const bitkit = frame.getByRole('button', { name: /^bitkit$/i });
-      if (!choseBitkit && (await bitkit.isVisible().catch(() => false))) {
-        await bitkit.click();
+      const bitkit = frame.getByRole('dialog').getByRole('button', { name: /^bitkit$/i });
+      if (!choseBitkit && (await bitkit.first().isVisible().catch(() => false))) {
+        await bitkit.first().click();
         choseBitkit = true;
         deadline = Math.max(deadline, started + 45_000);
         await page.waitForTimeout(400);
@@ -63,20 +92,66 @@ export type ListingCartAdd = {
 /**
  * Clicks Buy once. The listing handler adds the item to the cart and does not
  * navigate. Returns a pubkyauth URL when the shop asks Bitkit to approve purchases first.
+ * Records split timing observations (open -> Buy visible; Buy click -> badge/dialog)
+ * and redacted shop network requests made between Buy click and outcome.
  */
 export async function clickBuyOnce(page: Page, baseUrl: string, listingPath: string): Promise<ListingCartAdd> {
+  const listingOpenAtMs = Date.now();
   await openShopPath(page, baseUrl, listingPath);
   const frame = shopFrame(page);
   const buy = frame.getByRole('button', { name: /^buy$/i });
   await buy.waitFor({ state: 'visible', timeout: 60_000 });
+  const buyVisibleAtMs = Date.now();
+  const openToBuyVisibleMs = buyVisibleAtMs - listingOpenAtMs;
+  console.log(
+    `buyer: ${new Date(buyVisibleAtMs).toISOString()} listing open -> Buy visible: ${(openToBuyVisibleMs / 1000).toFixed(1)}s.`,
+  );
   if (await buy.isDisabled()) {
     const excerpt = (await frameText(page)).slice(0, 300);
     throw new Error(`Buy stayed disabled. Page said: ${excerpt}`);
   }
   const cartCountBefore = await cartBadgeCount(page);
-  await buy.click();
-  const approvalLink = await outcomeAfterBuy(page, cartCountBefore);
-  return { approvalLink, cartCountBefore };
+  const buyClickedAtMs = Date.now();
+  const requests: ShopRequestObservation[] = [];
+  const onResponse = (response: Response) => {
+    const url = response.url();
+    if (!isShopApiRequest(url)) return;
+    requests.push({
+      method: response.request().method(),
+      path: redactShopRequestPath(url),
+      status: response.status(),
+      elapsedMs: Math.max(0, Date.now() - buyClickedAtMs),
+    });
+  };
+  page.on('response', onResponse);
+  let approvalLink: string | undefined;
+  let outcome: 'cart-badge' | 'approval-dialog' | 'timeout' = 'timeout';
+  try {
+    await buy.click();
+    approvalLink = await outcomeAfterBuy(page, cartCountBefore);
+    outcome = approvalLink ? 'approval-dialog' : 'cart-badge';
+    return { approvalLink, cartCountBefore };
+  } finally {
+    page.off('response', onResponse);
+    const outcomeAtMs = Date.now();
+    const buyClickToOutcomeMs = outcomeAtMs - buyClickedAtMs;
+    noteAddToCartObservation({
+      listingOpenAt: new Date(listingOpenAtMs).toISOString(),
+      buyVisibleAt: new Date(buyVisibleAtMs).toISOString(),
+      buyClickedAt: new Date(buyClickedAtMs).toISOString(),
+      outcomeAt: new Date(outcomeAtMs).toISOString(),
+      openToBuyVisibleMs,
+      buyClickToOutcomeMs,
+      outcome,
+      requests,
+    });
+    console.log(
+      `buyer: ${new Date(outcomeAtMs).toISOString()} Buy click -> ${outcome}: ${(buyClickToOutcomeMs / 1000).toFixed(1)}s (${requests.length} shop requests).`,
+    );
+    for (const req of requests.slice(0, 20)) {
+      console.log(`buyer: shop net +${(req.elapsedMs / 1000).toFixed(1)}s ${req.method} ${req.path} -> ${req.status}`);
+    }
+  }
 }
 
 /** After Bitkit approves the purchase session, the stored Buy click adds the item. */

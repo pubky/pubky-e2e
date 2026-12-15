@@ -19,7 +19,12 @@ import {
   startPaykitLatency,
   writePaykitLatencyReport,
 } from '../../src/lib/paykit-latency';
-import { orderShowsPaid, revealDigitalDeliveryText } from '../../src/web/pages/checkout';
+import {
+  APPROVAL_DIALOG_SELECTOR,
+  isApprovalDialogVisibleInFrame,
+  orderShowsPaid,
+  revealDigitalDeliveryText,
+} from '../../src/web/pages/checkout';
 import {
   bitcoinReceivingStatus,
   enableShopReceiving,
@@ -447,6 +452,44 @@ describe('false-positive audit: fail-closed regressions', () => {
         fs.rmSync(tmpFile, { force: true });
         resetPaykitLatencyForTest();
       }
+    });
+  });
+
+  describe('outcomeAfterBuy approval dialog detection (no whole-body text match)', () => {
+    it('does not treat a listing-page "Copy link" share button as an approval dialog', async () => {
+      assert.ok(!APPROVAL_DIALOG_SELECTOR.includes('body'));
+      const listingWithoutDialog = {
+        locator: () => ({
+          first: () => ({
+            isVisible: async () => false,
+          }),
+        }),
+        getByRole: () => ({
+          getByRole: () => ({
+            first: () => ({
+              isVisible: async () => false,
+            }),
+          }),
+        }),
+      };
+      assert.equal(await isApprovalDialogVisibleInFrame(listingWithoutDialog as never), false);
+
+      const withEnablePurchasesDialog = {
+        locator: () => ({
+          first: () => ({
+            isVisible: async () => false,
+          }),
+        }),
+        getByRole: (role: string) => ({
+          getByRole: (innerRole: string, opts?: { name?: RegExp }) => ({
+            first: () => ({
+              isVisible: async () =>
+                role === 'dialog' && innerRole === 'heading' && Boolean(opts?.name?.test('Enable purchases')),
+            }),
+          }),
+        }),
+      };
+      assert.equal(await isApprovalDialogVisibleInFrame(withEnablePurchasesDialog as never), true);
     });
   });
 });

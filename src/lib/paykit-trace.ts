@@ -19,6 +19,24 @@ export function safeTraceUrl(raw: string): string {
   }
 }
 
+/** Returns a redacted URL pathname (method/path/status logging), masking 52-char pubkeys. */
+export function redactShopRequestPath(raw: string): string {
+  try {
+    const url = new URL(raw);
+    const pathname = url.pathname
+      .split('/')
+      .map((segment) => {
+        if (/^(?:pubky)?[0-9a-z]{52}$/i.test(segment)) return '[REDACTED:PUBKEY]';
+        if (segment.length > 48) return `${segment.slice(0, 8)}…`;
+        return segment;
+      })
+      .join('/');
+    return `${url.host}${pathname}`;
+  } catch {
+    return safeTraceUrl(raw);
+  }
+}
+
 export function safeTraceLine(line: string): string {
   return redact(line)
     .replace(/pubkyauth:\/\/\S+/gi, '[REDACTED:pubkyauth]')
