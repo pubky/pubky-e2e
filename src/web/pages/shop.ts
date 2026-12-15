@@ -48,6 +48,11 @@ export async function bitcoinReceivingStatus(page: Page): Promise<string> {
   return (await bitcoin.innerText().catch(() => '')).replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
+/** Exact match for the connected status pill; rejects "disconnected", "not connected", etc. */
+export function isBitcoinConnected(status: string): boolean {
+  return status.trim().toLowerCase() === 'connected';
+}
+
 async function clientRegion(page: Page): Promise<string> {
   try {
     const url = new URL('/shop-embed/api/marketplace/client-region', page.url());
@@ -84,7 +89,7 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
   }
 
   const status = await bitcoinReceivingStatus(page);
-  if (status.includes('connected')) {
+  if (isBitcoinConnected(status)) {
     console.log('Shop Bitcoin method is already connected.');
     return 'already';
   }
@@ -98,7 +103,7 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
     let openedConnect = false;
     let clickedAuthorize = false;
     while (Date.now() < deadline) {
-      if ((await bitcoinReceivingStatus(page)).includes('connected')) {
+      if (isBitcoinConnected(await bitcoinReceivingStatus(page))) {
         console.log('Shop Bitcoin method connected after Enable selling.');
         return 'already';
       }
@@ -111,7 +116,7 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
         await authorize.click();
         clickedAuthorize = true;
       }
-      const connectByName = frame.getByRole('button', { name: /^(connect|reconnect) bitkit$|^try again$/i });
+      const connectByName = frame.getByRole('button', { name: /^(connect|reconnect) bitkit$/i });
       if (
         !openedConnect &&
         (await connectByName.isVisible().catch(() => false)) &&
@@ -133,7 +138,7 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
       }
       await page.waitForTimeout(500);
     }
-    if ((await bitcoinReceivingStatus(page)).includes('connected')) return 'already';
+    if (isBitcoinConnected(await bitcoinReceivingStatus(page))) return 'already';
     if (await frameHasApprovalLink(page)) return 'needs-approval';
     const after = await shopVisibleText(page);
     console.log(`Shop settings after Enable selling: ${after.slice(0, 300)}`);
@@ -166,16 +171,12 @@ async function chooseOption(frame: FrameLocator, trigger: string, option: RegExp
 /** Shipping needs a delivery key. Digital delivery does not, so the listing leaves shipping. */
 async function chooseDigitalDelivery(frame: FrameLocator): Promise<void> {
   const digital = frame.locator('#listing-delivery-digital');
-  const pickup = frame.locator('#listing-delivery-pickup');
   const ship = frame.locator('#listing-delivery-ship');
   await digital.waitFor({ state: 'attached', timeout: 30_000 });
-  if (await digital.isEnabled()) {
-    if (!(await digital.isChecked())) await digital.check();
-  } else if (await pickup.isEnabled()) {
-    if (!(await pickup.isChecked())) await pickup.check();
-  } else {
-    throw new Error('Listing cannot leave shipping: digital and pickup delivery are unavailable.');
+  if (!(await digital.isEnabled())) {
+    throw new Error('Digital delivery option (#listing-delivery-digital) is disabled; refusing to fall back to pickup.');
   }
+  if (!(await digital.isChecked())) await digital.check();
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline && !(await ship.isEnabled({ timeout: 500 }).catch(() => false))) {
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -192,7 +193,9 @@ async function chooseDigitalDelivery(frame: FrameLocator): Promise<void> {
 export async function listingPublishBlock(page: Page): Promise<'no-method' | 'paykit-unreachable' | undefined> {
   const frame = shopFrame(page);
   const outage = frame.getByText(/paykit is temporarily unreachable/i);
-  const blocked = frame.getByText(/configure a payment method before publishing/i);
+  const blocked = frame.getByText(
+    /configure a payment method before publishing|payment method unavailable|unable to publish/i,
+  );
   if (await outage.isVisible().catch(() => false)) return 'paykit-unreachable';
   if (await blocked.isVisible().catch(() => false)) return 'no-method';
   return undefined;
@@ -213,7 +216,8 @@ export async function publishListing(page: Page, title: string): Promise<void> {
   await frame.locator('#price').fill(LISTING_PRICE_SATS);
   await chooseDigitalDelivery(frame);
   const quantity = frame.locator('[id="variants.0.quantity"]');
-  if (await quantity.isVisible().catch(() => false)) await quantity.fill('1');
+  await quantity.waitFor({ state: 'visible', timeout: 15_000 });
+  await quantity.fill('1');
 
   const publish = frame.getByRole('button', { name: /publish listing/i });
   const deadline = Date.now() + 20_000;
@@ -240,5 +244,10 @@ export async function saveDigitalDeliveryText(page: Page, text: string): Promise
   await frame.locator('textarea[name="text"]').fill(text);
   const save = frame.getByRole('button', { name: /save delivery/i });
   await save.click();
-  await frame.locator('[data-testid="digital-delivery-current"]').waitFor({ state: 'visible', timeout: 60_000 });
+  const current = frame.locator('[data-testid="digital-delivery-current"]');
+  await current.waitFor({ state: 'visible', timeout: 60_000 });
+  const saved = (await current.innerText()).replace(/\s+/g, ' ').trim();
+  if (!saved.includes(text)) {
+    throw new Error(`Saved digital delivery did not show "${text}". Element said: ${saved.slice(0, 160)}`);
+  }
 }

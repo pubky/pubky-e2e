@@ -6,13 +6,20 @@ import {
   completeBitkitPayment,
   ensureBuyerOnchainBalance,
   notePurchaseActivity,
+  snapshotActivityBeforePayment,
 } from '../../src/device/bitkit-pay';
 import { copyActivePubky, describePubky, logPubkyRecord } from '../../src/device/bitkit-pubky';
 import { restoreWalletFromSeed } from '../../src/device/bitkit-wallet';
 import { deleteListing, signInPubkyWithBitkit, signInSellerAndPublish } from '../../src/flows/seller-listing';
 import { requireMarketplaceEnv, requireSellerEnv } from '../../src/lib/env';
 import { fetchShopCountry, sellingBlockReason } from '../../src/lib/exit-country';
-import { getPaykitPath, markPaykitFailure, recordPaykitStage, writePaykitLatencyReport } from '../../src/lib/paykit-latency';
+import {
+  getPaykitPath,
+  markPaykitFailure,
+  markPaykitPassed,
+  recordPaykitStage,
+  writePaykitLatencyReport,
+} from '../../src/lib/paykit-latency';
 import { safeTraceLine, safeTraceUrl, writePaykitTrace } from '../../src/lib/paykit-trace';
 import { ORDER_PAID_TIMEOUT_MS, paymentStepTimeoutMs } from '../../src/lib/payment-timing';
 import { RUN_ID } from '../../src/lib/run';
@@ -148,14 +155,18 @@ describe('Marketplace sell and buy in Bitkit', () => {
   it('sells a listing and the buyer pays with Bitkit', async function () {
     this.timeout(45 * 60 * 1000);
     cleanup.failed = false;
+    const isCi = process.env.CI === 'true';
     const skip = process.env.SELLER_SKIP_REASON?.trim();
     if (skip) {
+      if (isCi) throw new Error(`Marketplace test cannot be skipped on CI: ${skip}`);
       console.warn(skip);
       this.skip();
       return;
     }
     if (!process.env.BITKIT_BUYER_SEED?.trim() || !process.env.BLOCKTANK_REGTEST_AUTH?.trim()) {
-      console.warn('BITKIT_BUYER_SEED or BLOCKTANK_REGTEST_AUTH is not set, so the marketplace test is skipped.');
+      const reason = 'BITKIT_BUYER_SEED or BLOCKTANK_REGTEST_AUTH is not set.';
+      if (isCi) throw new Error(`Marketplace test cannot be skipped on CI: ${reason}`);
+      console.warn(`${reason} Skipping marketplace test locally.`);
       this.skip();
       return;
     }
@@ -167,6 +178,7 @@ describe('Marketplace sell and buy in Bitkit', () => {
 
       const env = requireMarketplaceEnv();
       const title = listingTitle();
+      const deliveryText = `Delivered by pubky-e2e ${RUN_ID}.`;
 
       await runStep(
         'seller: restore wallet',
@@ -175,9 +187,13 @@ describe('Marketplace sell and buy in Bitkit', () => {
         { warnMs: WALLET_RESTORE_WARN_MS },
       );
 
+      const sellerBitkitPubky = await copyActivePubky();
+      if (!sellerBitkitPubky) {
+        throw new Error('Bitkit did not show the seller pubky after restoring BITKIT_SELLER_SEED.');
+      }
       const seller = await openSeller();
       cleanup.seller = seller;
-      const listing = await signInSellerAndPublish(seller, title, 'seller');
+      const listing = await signInSellerAndPublish(seller, title, 'seller', deliveryText, sellerBitkitPubky);
       cleanup.listingPath = listing.listingPath;
       // Keep the live seller page open on /shop/marketplace/orders via in-SPA navigation
       // so its in-memory marketplaceSession stays active for SellerPaymentConfirmCoordinator.
@@ -216,7 +232,7 @@ describe('Marketplace sell and buy in Bitkit', () => {
           );
         }
         try {
-          await signInPubkyWithBitkit(buyer.page, title, 'buyer', { allowSignup: false });
+          await signInPubkyWithBitkit(buyer.page, title, 'buyer', { allowSignup: false, expectedPubky: expectedBuyer });
         } catch (error) {
           const message = error instanceof Error ? error.message : 'unknown error';
           if (message.includes('Authorizing')) {
@@ -248,12 +264,15 @@ describe('Marketplace sell and buy in Bitkit', () => {
           return withBrowser(() => keepOnlyThisListing(buyer.page, title));
         }, (how) => how);
         await runStep('buyer: open checkout', async () => {
-          for (let attempt = 0; attempt < 3; attempt += 1) {
-            const approval = await withBrowser(() => payFromCart(buyer.page));
-            if (!approval) return 'pay clicked';
-            await approveShopLink(buyer.page, approval, title);
+          await snapshotActivityBeforePayment();
+          const approval = await withBrowser(() => payFromCart(buyer.page, { title, expectedSats: LISTING_SATS }));
+          if (!approval) return 'pay clicked';
+          await approveShopLink(buyer.page, approval, title);
+          const second = await withBrowser(() => payFromCart(buyer.page, { title, expectedSats: LISTING_SATS }));
+          if (second) {
+            throw new Error('Checkout asked Bitkit to approve purchases again after approval.');
           }
-          throw new Error('Checkout still asked Bitkit to approve purchases.');
+          return 'pay clicked after approval';
         }, (how) => how);
         await runStep('buyer: checkout total', async () => {
           await completeBitkitPayment(LISTING_SATS);
@@ -262,7 +281,7 @@ describe('Marketplace sell and buy in Bitkit', () => {
       } finally {
         stopTrace();
       }
-      await runStep('buyer: tx check', () => notePurchaseActivity(), (how) => how);
+      await runStep('buyer: tx check', () => notePurchaseActivity(LISTING_SATS), (how) => how);
 
       await runStep('buyer: seller sees paid', async () => {
         const startedAt = Date.now();
@@ -292,14 +311,16 @@ describe('Marketplace sell and buy in Bitkit', () => {
         return listing.listingPath;
       });
       await runStep('buyer: delivery text', () =>
-        withBrowser(() => revealDigitalDeliveryText(buyer.page, title, 'Delivered by pubky-e2e.')),
+        withBrowser(() => revealDigitalDeliveryText(buyer.page, title, deliveryText)),
       );
+      markPaykitPassed();
       await buyer.close();
       cleanup.buyer = undefined;
 
       console.log(`marketplace: price was ${LISTING_SATS} sats. Buyer minimum funded balance was ${BUYER_MINIMUM_SATS} sats.`);
     } catch (error) {
       cleanup.failed = true;
+      markPaykitFailure('test failure', error instanceof Error ? error.message : 'unknown error');
       throw error;
     }
   });

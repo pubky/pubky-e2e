@@ -1,7 +1,6 @@
 import type { BrowserContext, Page } from 'playwright-core';
 import {
   authorisePubkyLink,
-  dismissPubkySheet,
   noteWebReachedSignedIn,
   nudgeMigration,
   webShowsSignedIn,
@@ -12,12 +11,15 @@ import { paymentStepTimeoutMs } from '../lib/payment-timing';
 import { keepAppiumAlive } from '../lib/session';
 import { notePaymentMilestone, runStep } from '../lib/videos';
 import type { StagingBrowser } from '../web/browser';
+import { copyProfilePublicKey } from '../web/pages/home';
 import { startSignUp } from '../web/pages/landing';
 import { chooseBitkit, copySignupGrant, finishOnboarding, submitSmsCode, waitForProfileStep } from '../web/pages/onboarding';
 import {
   bitcoinReceivingStatus,
   copyShopAuthLink,
   enableShopReceiving,
+  isBitcoinConnected,
+  LISTING_PRICE_SATS,
   listingPublishBlock,
   openShopPath,
   publishListing,
@@ -42,11 +44,19 @@ export function publicListingUrl(pageUrl: string): string {
 
 async function signedIn(page: Page): Promise<boolean> {
   const deadline = Date.now() + 30_000;
+  const profileNav = page.locator('[data-cy="header-nav-profile-btn"]');
   while (Date.now() < deadline) {
     await nudgeMigration(page);
     await noteWebReachedSignedIn(page);
     const pathname = new URL(page.url()).pathname;
-    if (webShowsSignedIn(pathname) && !pathname.includes('/migration')) return true;
+    if (
+      webShowsSignedIn(pathname) &&
+      !pathname.includes('/migration') &&
+      !pathname.includes('/onboarding') &&
+      (await profileNav.isVisible().catch(() => false))
+    ) {
+      return true;
+    }
     await page.waitForTimeout(1_000);
   }
   return false;
@@ -65,49 +75,33 @@ export async function signUpPubkyWithSms(page: Page, env: SignupEnv, profileName
   }
 }
 
-/** Signs the open Bitkit wallet into staging, creating the account with SMS when it is new. */
+/** Signs the open Bitkit wallet into staging in a single deliberate attempt (no retry loop). */
 export async function signInPubkyWithBitkit(
   page: Page,
   profileName: string,
   logPrefix: string,
-  options?: { allowSignup?: boolean },
-): Promise<void> {
+  options?: { allowSignup?: boolean; expectedPubky?: string },
+): Promise<string> {
   const env = requireSellerEnv();
   let stopKeepAlive: (() => void) | undefined;
-  let registered = false;
   try {
-    for (let attempt = 1; attempt <= 2 && !registered; attempt += 1) {
-      stopKeepAlive = keepAppiumAlive();
-      await openSignIn(page, env.pubkyAppBaseUrl);
-      const signInLink = await copySignInGrant(page);
-      stopKeepAlive();
-      stopKeepAlive = undefined;
-      try {
-        await authorisePubkyLink(signInLink, profileName, { page, journey: logPrefix });
-        stopKeepAlive = keepAppiumAlive();
-        registered = await signedIn(page);
-      } catch (error) {
-        const pathName = new URL(page.url()).pathname;
-        console.log(
-          `${logPrefix}: sign-in attempt ${attempt} did not finish (${error instanceof Error ? error.message : 'unknown error'}). Web path ${pathName}.`,
-        );
-        if (webShowsSignedIn(pathName)) {
-          registered = await signedIn(page);
-        }
-        if (!registered) await dismissPubkySheet();
-        stopKeepAlive = keepAppiumAlive();
-      } finally {
-        stopKeepAlive?.();
-        stopKeepAlive = undefined;
-      }
-    }
+    stopKeepAlive = keepAppiumAlive();
+    await openSignIn(page, env.pubkyAppBaseUrl);
+    const signInLink = await copySignInGrant(page);
+    stopKeepAlive();
+    stopKeepAlive = undefined;
+
+    await authorisePubkyLink(signInLink, profileName, { page, journey: logPrefix });
+
+    stopKeepAlive = keepAppiumAlive();
+    const registered = await signedIn(page);
     const pathName = new URL(page.url()).pathname;
     if (!registered || pathName.includes('/onboarding')) {
       if (options?.allowSignup === false) {
         throw new Error(
           pathName.includes('/onboarding')
             ? `Sign-in landed in onboarding (${pathName}) instead of an existing account.`
-            : 'Bitkit stayed on Authorizing after the approval was sent. The relay did not confirm the sign-in.',
+            : `Web app did not show an authenticated profile header after Bitkit sign-in (path ${pathName}).`,
         );
       }
       if (!registered) await signUpPubkyWithSms(page, env, profileName, logPrefix);
@@ -115,14 +109,23 @@ export async function signInPubkyWithBitkit(
     if (options?.allowSignup !== false && new URL(page.url()).pathname.includes('/onboarding/profile')) {
       await finishOnboarding(page, profileName, 'Signed up by pubky-e2e');
     }
+    const webPubky = await copyProfilePublicKey(page);
+    if (options?.expectedPubky) {
+      const normalisedExpected = options.expectedPubky.startsWith('pubky')
+        ? options.expectedPubky
+        : `pubky${options.expectedPubky}`;
+      if (webPubky !== normalisedExpected) {
+        throw new Error(`Signed-in web pubky ${webPubky} does not match expected ${normalisedExpected}.`);
+      }
+    }
+    return webPubky;
   } finally {
     stopKeepAlive?.();
   }
 }
 
 /**
- * The Bitkit wallet already on the device publishes one digital listing.
- * The browser stays open so a later step can read the seller's orders.
+ * Single deliberate Bitcoin receiving connection flow (no retry loop).
  */
 async function connectReceiving(
   web: StagingBrowser,
@@ -132,89 +135,67 @@ async function connectReceiving(
   resumeKeepAlive: () => void,
 ): Promise<string> {
   const env = requireSellerEnv();
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    let receiving: 'already' | 'needs-approval';
-    try {
-      receiving = await enableShopReceiving(web.page);
-    } catch (error) {
-      if (attempt === 2) throw error;
-      console.log(`${logPrefix}: Bitcoin receiving was not ready. Opening settings again.`);
-      await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
-      continue;
+  const receiving = await enableShopReceiving(web.page);
+  if (receiving === 'already') return 'already connected';
+  const claim = await copyShopAuthLink(web.page);
+  pauseKeepAlive();
+  await authorisePubkyLink(claim, title, { page: web.page, journey: `${logPrefix} shop` });
+  resumeKeepAlive();
+  await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if (isBitcoinConnected(await bitcoinReceivingStatus(web.page))) {
+      return 'connected after approval';
     }
-    if (receiving === 'already') return 'already connected';
-    let claim: string;
-    try {
-      claim = await copyShopAuthLink(web.page);
-    } catch (error) {
-      if (attempt === 2) throw error;
-      console.log(`${logPrefix}: the Bitkit approval link was not on the settings page. Opening it again.`);
-      await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
-      continue;
-    }
-    pauseKeepAlive();
-    await authorisePubkyLink(claim, title, { page: web.page, journey: `${logPrefix} shop` });
-    resumeKeepAlive();
-    await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
+    await web.page.waitForTimeout(1_000);
   }
   const finalStatus = await bitcoinReceivingStatus(web.page);
-  if (finalStatus.includes('connected')) return 'connected after approval';
-  throw new Error(`Shop Bitcoin receiving did not reach connected after 3 attempts (status "${finalStatus || 'hidden'}").`);
+  throw new Error(`Shop Bitcoin receiving did not reach "connected" after approval (status "${finalStatus || 'hidden'}").`);
 }
 
+/**
+ * Opens /shop/marketplace/sell once and waits for the sell form to become ready
+ * without reloading or re-clicking settings.
+ */
 async function waitForPaymentMethod(web: StagingBrowser, logPrefix: string): Promise<string> {
   const env = requireSellerEnv();
   const sellStarted = Date.now();
   clearBitkitLogcat();
-  const counts = new Map<string, number>();
-  let lastStatus = '';
-  let sellReady = false;
+  await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/sell');
+  const frame = shopFrame(web.page);
+  const titleInput = frame.locator('input[name="title"]');
   const deadline = sellStarted + paymentStepTimeoutMs();
+  let lastBlock: string | undefined;
   while (Date.now() < deadline) {
-    await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/sell');
     const block = await listingPublishBlock(web.page);
-    console.log(`${logPrefix}: ${new Date().toISOString()} sell page ${block ?? 'ready'}`);
-    if (!block) {
-      sellReady = true;
-      lastStatus = await bitcoinReceivingStatus(web.page);
-      break;
+    const formVisible = await titleInput.isVisible().catch(() => false);
+    if (!block && formVisible) {
+      const lines = savePaymentWindowLogcat(`${logPrefix} payment method wait`);
+      notePaymentMilestone(`${logPrefix}: payment method wait`, Date.now() - sellStarted, Date.now() - sellStarted, lines);
+      return 'sell form ready';
     }
-    counts.set(block, (counts.get(block) ?? 0) + 1);
-    if (block === 'paykit-unreachable') {
-      await web.page.waitForTimeout(3_000);
-      continue;
-    }
-    await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
-    lastStatus = await bitcoinReceivingStatus(web.page);
-    console.log(`${logPrefix}: bitcoin status "${lastStatus || 'hidden'}"`);
-    if (!lastStatus.includes('connected')) {
-      try {
-        const receiving = await enableShopReceiving(web.page);
-        console.log(`${logPrefix}: receiving step returned ${receiving}`);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'receiving step failed';
-        console.log(`${logPrefix}: ${message}`);
-      }
+    if (block && block !== lastBlock) {
+      console.log(`${logPrefix}: ${new Date().toISOString()} sell page blocked (${block})`);
+      lastBlock = block;
     }
     await web.page.waitForTimeout(2_000);
   }
-  const blocked = [...counts.entries()].map(([name, count]) => `${name} x${count}`).join(', ');
-  const note = [blocked, `bitcoin status ${lastStatus || 'hidden'}`].filter(Boolean).join('; ');
   const lines = savePaymentWindowLogcat(`${logPrefix} payment method wait`);
   notePaymentMilestone(`${logPrefix}: payment method wait`, Date.now() - sellStarted, Date.now() - sellStarted, lines);
-  if (!sellReady) {
-    throw new Error(`sell page still blocked (${note || 'unknown'})`);
-  }
-  return note || 'ready';
+  throw new Error(`Sell page did not become ready (${lastBlock ?? 'title input not visible'}).`);
 }
 
 export async function signInSellerAndPublish(
   web: StagingBrowser,
   title: string,
   logPrefix: string,
+  deliveryText: string,
+  expectedSellerPubky?: string,
 ): Promise<PublishedListing> {
   const env = requireSellerEnv();
-  await runStep(`${logPrefix}: sign in`, () => signInPubkyWithBitkit(web.page, title, logPrefix));
+  const webSellerPubky = await runStep(`${logPrefix}: sign in`, () =>
+    signInPubkyWithBitkit(web.page, title, logPrefix, { allowSignup: false, expectedPubky: expectedSellerPubky }),
+  );
 
   let stopKeepAlive: (() => void) | undefined;
   try {
@@ -222,7 +203,7 @@ export async function signInSellerAndPublish(
     await runStep(`${logPrefix}: connect receiving`, async () => {
       await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/settings');
       const initial = await bitcoinReceivingStatus(web.page);
-      if (initial.includes('connected')) return 'already connected';
+      if (isBitcoinConnected(initial)) return 'already connected';
       return connectReceiving(
         web,
         title,
@@ -240,16 +221,22 @@ export async function signInSellerAndPublish(
     await runStep(`${logPrefix}: payment method wait`, () => waitForPaymentMethod(web, logPrefix), (note) => note);
 
     const listing = await runStep(`${logPrefix}: publish listing`, async () => {
-      await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/sell');
       await publishListing(web.page, title);
       await web.page.waitForURL((url) => url.pathname.includes('/marketplace/listing/'), { timeout: 120_000 });
-      if (web.page.url().includes('/edit')) {
-        await saveDigitalDeliveryText(web.page, 'Delivered by pubky-e2e.');
+      if (!web.page.url().includes('/edit')) {
+        throw new Error(`Expected publish to land on the /edit page for digital delivery, landed on ${web.page.url()}.`);
       }
+      await saveDigitalDeliveryText(web.page, deliveryText);
       const listingUrl = publicListingUrl(web.page.url());
       const publishedUrl = new URL(listingUrl);
       const parts = publishedUrl.pathname.split('/').filter(Boolean);
       const sellerPubky = parts.at(-2) ?? '';
+      if (!/^[0-9a-z]{52}$/.test(sellerPubky)) {
+        throw new Error(`Published listing URL did not contain a valid 52-char seller pubky: ${publishedUrl.pathname}`);
+      }
+      if (`pubky${sellerPubky}` !== webSellerPubky) {
+        throw new Error(`Published listing seller pubky pubky${sellerPubky} does not match signed-in seller ${webSellerPubky}.`);
+      }
       return { listingUrl, listingPath: publishedUrl.pathname, sellerPubky };
     }, (published) => published.listingPath);
 
@@ -274,14 +261,24 @@ export async function assertPublicListing(web: StagingBrowser, listingUrl: strin
     await page.goto(listingUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     const frame = page.frameLocator('iframe[src*="/shop-embed"]');
     await frame.locator('body').waitFor({ state: 'visible', timeout: 60_000 });
+    const heading = frame.locator('[data-testid="listing-detail-title"], h1').filter({ hasText: title }).first();
     try {
-      await frame.getByText(title, { exact: false }).first().waitFor({ state: 'visible', timeout: 90_000 });
+      await heading.waitFor({ state: 'visible', timeout: 90_000 });
     } catch (error) {
       const excerpt = (await frame.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 240);
       const pathname = new URL(page.url()).pathname;
-      throw new Error(`Public listing ${pathname} did not show the title. Page said: ${excerpt || 'nothing'}`, {
+      throw new Error(`Public listing ${pathname} did not show heading "${title}". Page said: ${excerpt || 'nothing'}`, {
         cause: error,
       });
+    }
+    const bodyText = (await frame.locator('body').innerText().catch(() => '')).replace(/(?<=\d)[\s,]+(?=\d)/g, '');
+    if (!new RegExp(`(?:^|\\D)${LISTING_PRICE_SATS}(?:\\D|$)`).test(bodyText)) {
+      throw new Error(`Public listing ${listingUrl} did not display price ${LISTING_PRICE_SATS} sats.`);
+    }
+    const buy = frame.getByRole('button', { name: /^buy$/i });
+    await buy.waitFor({ state: 'visible', timeout: 30_000 });
+    if (await buy.isDisabled()) {
+      throw new Error(`Public listing ${listingUrl} showed a disabled Buy button.`);
     }
   } finally {
     await guest?.close();

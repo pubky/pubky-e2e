@@ -30,7 +30,7 @@ export type PaykitLatencyReport = {
   orderPlacedAt: string;
   orderPlacedAtMs: number;
   path: PaykitPath;
-  outcome: 'passed' | 'failed';
+  outcome: 'passed' | 'failed' | 'incomplete';
   failedStage?: string;
   failureReason?: string;
   stages: PaykitStageEntry[];
@@ -47,7 +47,7 @@ export function startPaykitLatency(orderPlacedAtMs: number): void {
     orderPlacedAt: startedIso,
     orderPlacedAtMs,
     path: 'unknown',
-    outcome: 'passed',
+    outcome: 'incomplete',
     stages: [
       {
         stage: 'order placed',
@@ -91,9 +91,15 @@ export function recordPaykitStage(
   return entry;
 }
 
+export function markPaykitPassed(): void {
+  if (!currentReport || currentReport.outcome === 'failed') return;
+  currentReport.outcome = 'passed';
+}
+
 export function markPaykitFailure(stage: string, reason: string): void {
   if (!currentReport) startPaykitLatency(Date.now());
   if (!currentReport) return;
+  if (currentReport.outcome === 'failed' && currentReport.failedStage) return;
   currentReport.outcome = 'failed';
   currentReport.failedStage = stage;
   currentReport.failureReason = reason;

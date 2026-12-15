@@ -21,25 +21,17 @@ async function cartBadgeCount(page: Page): Promise<number> {
   return Number.isFinite(count) ? count : 0;
 }
 
-async function addedToCartToast(page: Page): Promise<boolean> {
-  for (const frame of page.frames()) {
-    const toast = frame.getByText(/added to cart/i);
-    if (await toast.first().isVisible().catch(() => false)) return true;
-  }
-  return false;
-}
-
 /**
- * Buy adds the variant and stays on the listing. The shop shows "Added to cart"
- * and raises the cart badge. A purchase session that is not approved yet opens
- * a Bitkit dialog instead, and that dialog is the only reason this waits longer.
+ * Buy adds the variant and stays on the listing. The shop raises the cart badge.
+ * A purchase session that is not approved yet opens a Bitkit dialog instead, and
+ * that dialog is the only reason this waits longer.
  */
 async function outcomeAfterBuy(page: Page, beforeCount: number): Promise<string | undefined> {
   const started = Date.now();
-  let deadline = started + 6_000;
+  let deadline = started + 10_000;
   let choseBitkit = false;
   while (Date.now() < deadline) {
-    if ((await addedToCartToast(page)) || (await cartBadgeCount(page)) > beforeCount) return undefined;
+    if ((await cartBadgeCount(page)) === beforeCount + 1) return undefined;
     if (shopShows(page, '/marketplace/checkout')) return undefined;
     for (const frame of page.frames()) {
       const text = await frame.locator('body').innerText().catch(() => '');
@@ -59,7 +51,7 @@ async function outcomeAfterBuy(page: Page, beforeCount: number): Promise<string 
     await page.waitForTimeout(250);
   }
   const excerpt = (await frameText(page)).slice(0, 300);
-  throw new Error(`Buy did not add the listing to the cart. Page said: ${excerpt}`);
+  throw new Error(`Buy did not increment the cart badge from ${beforeCount} to ${beforeCount + 1}. Page said: ${excerpt}`);
 }
 
 export type ListingCartAdd = {
@@ -91,12 +83,14 @@ export async function clickBuyOnce(page: Page, baseUrl: string, listingPath: str
 export async function waitForListingInCart(page: Page, cartCountBefore: number): Promise<void> {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
-    if ((await addedToCartToast(page)) || (await cartBadgeCount(page)) > cartCountBefore) return;
+    if ((await cartBadgeCount(page)) === cartCountBefore + 1) return;
     if (shopShows(page, '/marketplace/cart') || shopShows(page, '/marketplace/checkout')) return;
     await page.waitForTimeout(250);
   }
   const excerpt = (await frameText(page)).slice(0, 300);
-  throw new Error(`The listing was not in the cart after purchase approval. Page said: ${excerpt}`);
+  throw new Error(
+    `The cart badge did not increment from ${cartCountBefore} to ${cartCountBefore + 1} after purchase approval. Page said: ${excerpt}`,
+  );
 }
 
 /** Opens the cart from the shop's Cart nav item. The path is only used when that item is missing. */
@@ -154,6 +148,7 @@ export async function keepOnlyThisListing(page: Page, title: string): Promise<st
     throw new Error(`Cart has ${lines} lines for this listing. Expected one. Page said: ${excerpt}`);
   }
   const decrease = frame.getByRole('button', { name: `Decrease ${title} quantity`, exact: true });
+  const explicitQuantity = frame.getByTestId('cart-item-quantity');
   if (await decrease.isVisible().catch(() => false)) {
     const quantityText = decrease.locator('xpath=following-sibling::*[1]');
     let quantity = Number.parseInt((await quantityText.innerText().catch(() => '')).trim(), 10);
@@ -171,12 +166,27 @@ export async function keepOnlyThisListing(page: Page, title: string): Promise<st
     if (quantity !== 1) {
       throw new Error(`Cart quantity for this listing is ${Number.isFinite(quantity) ? quantity : 'unreadable'}. Expected 1.`);
     }
+  } else if (await explicitQuantity.first().isVisible().catch(() => false)) {
+    const quantity = Number.parseInt((await explicitQuantity.first().innerText().catch(() => '')).trim(), 10);
+    if (quantity !== 1) {
+      throw new Error(`Cart quantity for ${title} is ${Number.isFinite(quantity) ? quantity : 'unreadable'}. Expected 1.`);
+    }
+  } else {
+    const badge = await cartBadgeCount(page);
+    if (badge !== 1) {
+      throw new Error(`Cart quantity control was not visible and cart badge showed ${badge}, expected 1.`);
+    }
   }
   return removed > 0 ? `one line, removed ${removed} stale` : 'one line';
 }
 
-/** Clicks the cart's checkout control, selects Bitcoin, and clicks Pay. */
-export async function payFromCart(page: Page): Promise<string | undefined> {
+export type PayFromCartOptions = {
+  title?: string;
+  expectedSats?: number;
+};
+
+/** Clicks the cart's checkout control, verifies the summary, selects Bitcoin, and clicks Pay. */
+export async function payFromCart(page: Page, options?: PayFromCartOptions): Promise<string | undefined> {
   if (!shopShows(page, '/marketplace/checkout')) {
     const frame = shopFrame(page);
     const checkout = frame.getByTestId('marketplace-cart-checkout');
@@ -206,7 +216,8 @@ export async function payFromCart(page: Page): Promise<string | undefined> {
 
   const checkoutFrame = shopFrame(page);
   const paykit = checkoutFrame.getByTestId('marketplace-checkout-method-paykit');
-  if (await paykit.isVisible().catch(() => false)) await paykit.click();
+  await paykit.waitFor({ state: 'visible', timeout: 30_000 });
+  await paykit.click();
 
   const connect = checkoutFrame.getByTestId('marketplace-checkout-bitkit-connect');
   if (await connect.isVisible().catch(() => false)) {
@@ -229,6 +240,18 @@ export async function payFromCart(page: Page): Promise<string | undefined> {
     const excerpt = (await frameText(page)).slice(0, 300);
     throw new Error(`Checkout pay stayed disabled. ${reason || excerpt}`);
   }
+  if (options?.title || options?.expectedSats !== undefined) {
+    const summaryText = await frameText(page);
+    if (options.title && !summaryText.includes(options.title)) {
+      throw new Error(`Checkout summary did not show listing "${options.title}". Page said: ${summaryText.slice(0, 300)}`);
+    }
+    if (options.expectedSats !== undefined) {
+      const compact = summaryText.replace(/(?<=\d)[\s,]+(?=\d)/g, '');
+      if (!new RegExp(`(?:^|\\D)${options.expectedSats}(?:\\D|$)`).test(compact)) {
+        throw new Error(`Checkout summary did not show ${options.expectedSats} sats. Page said: ${summaryText.slice(0, 300)}`);
+      }
+    }
+  }
   await pay.click();
   checkoutPayClickedAt = Date.now();
   console.log(`buyer purchase: checkout pay clicked at ${new Date(checkoutPayClickedAt).toISOString()}.`);
@@ -242,15 +265,22 @@ export function checkoutPayClickedAtMs(): number | undefined {
   return checkoutPayClickedAt;
 }
 
-/** Finds the single order card container for this run's listing title on /shop/marketplace/orders. */
+/**
+ * Finds the single order card container for this run's listing title on /shop/marketplace/orders.
+ * Prefers [data-testid="order-card"] before falling back to leaf scroll-mt-24 cards so a shared
+ * outer list container holding multiple orders is never matched.
+ */
 async function findOrderCard(frame: FrameLocator, title: string): Promise<Locator | undefined> {
-  const byScrollCard = frame.locator('[class*="scroll-mt-24"]').filter({ hasText: title });
-  if ((await byScrollCard.count().catch(() => 0)) > 0) {
-    return byScrollCard.first();
-  }
   const byTestId = frame.locator('[data-testid="order-card"]').filter({ hasText: title });
   if ((await byTestId.count().catch(() => 0)) > 0) {
     return byTestId.first();
+  }
+  const byScrollCard = frame.locator('[class*="scroll-mt-24"]').filter({ hasText: title });
+  const scrollCount = await byScrollCard.count().catch(() => 0);
+  if (scrollCount > 0) {
+    const candidate = byScrollCard.first();
+    const nestedCards = await candidate.locator('[data-testid="order-card"]').count().catch(() => 0);
+    if (nestedCards === 0) return candidate;
   }
   const titleMatch = frame.getByText(title, { exact: false }).first();
   if ((await titleMatch.count().catch(() => 0)) > 0) {
@@ -289,11 +319,10 @@ export async function revealDigitalDeliveryText(page: Page, title: string, expec
     throw new Error(`Reveal text button did not appear inside order card for ${title}. Order said: ${excerpt}`);
   }
   await revealButton.click();
-  const scopedText = card.getByTestId('order-digital-text');
-  const fallbackText = frame.getByTestId('order-digital-text');
-  const textLocator = (await scopedText.count().catch(() => 0)) > 0 ? scopedText.first() : fallbackText.first();
-  await textLocator.waitFor({ state: 'visible', timeout: 30_000 });
-  const body = (await textLocator.innerText()).replace(/\s+/g, ' ').trim();
+  // Scope strictly to this order card — never fall back to an unrelated order card in the frame.
+  const scopedText = card.getByTestId('order-digital-text').first();
+  await scopedText.waitFor({ state: 'visible', timeout: 30_000 });
+  const body = (await scopedText.innerText()).replace(/\s+/g, ' ').trim();
   if (!body.includes(expected)) {
     throw new Error(`Digital delivery for ${title} did not show the seller's text. It said: ${body.slice(0, 120)}`);
   }
@@ -318,7 +347,13 @@ export async function openOrdersFromShop(page: Page, baseUrl: string): Promise<v
   await openShopPath(page, baseUrl, '/shop/marketplace/orders');
 }
 
-/** True only when the specific order card for title shows a Paid/Confirmed/Completed/Delivered status. */
+const UNPAID_OR_NEGATED_ORDER_STATUS =
+  /\b(not\s+(?:yet\s+)?(?:paid|confirmed|completed|delivered)|awaiting\s+payment|unpaid|payment\s+seen|waiting\s+on\s+buyer|held|cancelled|canceled|failed)\b|\bstatus:\s*(?:pending|awaiting|unpaid|held)\b/i;
+
+const POSITIVE_ORDER_PAID_STATUS =
+  /(?:seller confirmed payment|delivered\s*·\s*ready to download|\bin transit\b|\bstatus:\s*(?:paid|confirmed|completed|delivered)\b|\bcompleted\b)/i;
+
+/** True only when the specific order card for title shows an exact Paid/Confirmed/Completed/Delivered status. */
 export async function orderShowsPaid(
   page: Page,
   baseUrl: string,
@@ -345,9 +380,21 @@ export async function orderShowsPaid(
     }
     const card = await findOrderCard(frame, title);
     if (card) {
-      const cardText = (await card.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
-      if (cardText.includes(title) && /\b(paid|confirmed|completed|delivered)\b/i.test(cardText)) {
-        return true;
+      const statusBadge = card.locator('[data-testid="order-status-badge"]').first();
+      if ((await statusBadge.count().catch(() => 0)) > 0) {
+        const badgeText = (await statusBadge.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+        if (/^(paid|confirmed|completed|delivered)$/i.test(badgeText)) {
+          return true;
+        }
+      } else {
+        const cardText = (await card.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+        if (
+          cardText.includes(title) &&
+          !UNPAID_OR_NEGATED_ORDER_STATUS.test(cardText) &&
+          POSITIVE_ORDER_PAID_STATUS.test(cardText)
+        ) {
+          return true;
+        }
       }
     }
     await page.waitForTimeout(2_000);
