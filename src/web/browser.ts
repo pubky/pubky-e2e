@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { noteBrowserRecordingEnd, noteBrowserRecordingStart } from '../lib/videos';
+import { attachPageConsoleRecorder, postMessageMonitorInitScript } from './buy-diagnostics';
 
 /**
  * Records navigator.clipboard.writeText into window.__copied, then still calls the
@@ -66,8 +67,10 @@ export async function launchStagingBrowser(options: {
   if (options.recordVideoTo) noteBrowserRecordingStart(Date.now());
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
   await context.addInitScript(clipboardInitScript);
+  await context.addInitScript(postMessageMonitorInitScript);
   const page = await context.newPage();
   page.setDefaultTimeout(30_000);
+  const consoleRecorder = attachPageConsoleRecorder(page);
 
   let closed = false;
   return {
@@ -79,10 +82,19 @@ export async function launchStagingBrowser(options: {
       await page.screenshot({ path: path.join(directory, 'page.png'), fullPage: true }).catch((error: unknown) => {
         console.warn(`Web screenshot skipped: ${error instanceof Error ? error.message : 'unknown error'}`);
       });
+      try {
+        const suffix = options.recordVideoTo?.browserFile
+          ? options.recordVideoTo.browserFile.replace(/\.[^.]+$/, '')
+          : 'page';
+        consoleRecorder.save(directory, `console-${suffix}.json`);
+      } catch (error: unknown) {
+        console.warn(`Web console artifact skipped: ${error instanceof Error ? error.message : 'unknown error'}`);
+      }
     },
     close: async () => {
       if (closed) return;
       closed = true;
+      consoleRecorder.stop();
       if (options.recordVideoTo) noteBrowserRecordingEnd();
       const recording = page.video();
       const target = options.recordVideoTo
