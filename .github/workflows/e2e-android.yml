@@ -1,6 +1,10 @@
 name: E2E Android
 
 on:
+  workflow_run:
+    workflows: ["Bitkit regtest APK"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       bitkit_version:
@@ -33,6 +37,9 @@ permissions:
 jobs:
   checks:
     name: Lint & typecheck
+    if: >-
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -64,6 +71,9 @@ jobs:
         run: npx tsc --noEmit -p tsconfig.wdio.json
 
   e2e-android:
+    if: >-
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'success')
     # One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
     concurrency:
       group: e2e-android-bitkit-seeds
@@ -281,10 +291,24 @@ jobs:
 
       - name: Summarise suite
         if: always()
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TRIGGERING_EVENT: ${{ github.event.workflow_run.event || '' }}
+          APK_TAG: ${{ steps.apk_tag.outputs.tag }}
+          E2E_OUTCOME: ${{ steps.android_e2e.outcome }}
         run: |
+          if [ "$EVENT_NAME" = "workflow_run" ] && [ "$TRIGGERING_EVENT" = "schedule" ]; then
+            trigger="nightly (workflow_run after scheduled Bitkit regtest APK)"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            trigger="manual (workflow_dispatch)"
+          else
+            trigger="$EVENT_NAME"
+          fi
           {
             echo "## Suite result"
-            echo "Android E2E: ${{ steps.android_e2e.outcome }}"
+            echo "- Trigger: ${trigger}"
+            echo "- Bitkit release: \`${APK_TAG:-unresolved}\`"
+            echo "- Android E2E: ${E2E_OUTCOME}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stop Proton egress
