@@ -42,7 +42,11 @@ export const postMessageMonitorInitScript = `(() => {
   const SAFE_KEYS = new Set([
     'type', 'action', 'kind', 'event', 'method', 'channel', 'source', 'target',
     'status', 'ok', 'authenticated', 'hasSession', 'restoring', 'ready',
-    'reason', 'code', 'error', 'requestId', 'id',
+    'reason', 'code', 'error', 'requestId', 'id', 'version',
+  ]);
+  const SAFE_SNAPSHOT_KEYS = new Set([
+    'authenticated', 'isAuthenticated', 'hasSession', 'restoring', 'isRestoring',
+    'loading', 'isLoading', 'ready', 'status', 'state', 'signedIn',
   ]);
   const store = [];
   window.__e2ePostMessages = store;
@@ -86,6 +90,20 @@ export const postMessageMonitorInitScript = `(() => {
             }
           }
         }
+        if (data.snapshot && typeof data.snapshot === 'object' && !Array.isArray(data.snapshot)) {
+          const snapKeys = Object.keys(data.snapshot);
+          fields.snapshotKeys = snapKeys.slice(0, 12).join(',');
+          for (const sk of snapKeys) {
+            if (SAFE_SNAPSHOT_KEYS.has(sk)) {
+              const sv = data.snapshot[sk];
+              if (sv === null || typeof sv === 'boolean' || typeof sv === 'number') {
+                fields['snapshot.' + sk] = sv;
+              } else if (typeof sv === 'string') {
+                fields['snapshot.' + sk] = sv.slice(0, 80);
+              }
+            }
+          }
+        }
       } else if (typeof data === 'string') {
         stringPreview = data.slice(0, 100);
       }
@@ -107,6 +125,205 @@ export const postMessageMonitorInitScript = `(() => {
     }
   }, { capture: true, passive: true });
 })();`;
+
+/**
+ * Plain-JS string expressions for Playwright evaluate() calls so tsx/esbuild's
+ * __name() helper is never injected into browser-evaluated code.
+ */
+const READ_STORAGE_KEYS_SCRIPT = `(() => {
+  const out = { local: [], session: [] };
+  const pairs = [
+    ['local', window.localStorage],
+    ['session', window.sessionStorage],
+  ];
+  for (const [bucket, storage] of pairs) {
+    if (!storage) continue;
+    try {
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i);
+        if (!key) continue;
+        const value = storage.getItem(key);
+        out[bucket].push({ key, valueLength: value ? value.length : 0 });
+      }
+      out[bucket].sort((a, b) => a.key.localeCompare(b.key));
+    } catch {
+      // Ignore storage access errors.
+    }
+  }
+  return out;
+})()`;
+
+const READ_CLICK_CAPTURE_SCRIPT = `(() => {
+  const snapshot = window.__e2eBuyClickCapture
+    ? { events: Array.isArray(window.__e2eBuyClickCapture.events) ? window.__e2eBuyClickCapture.events.slice() : [] }
+    : null;
+  if (typeof window.__e2eBuyClickCleanup === 'function') {
+    try {
+      window.__e2eBuyClickCleanup();
+    } catch {
+      // Ignore cleanup errors.
+    }
+    window.__e2eBuyClickCleanup = undefined;
+  }
+  return snapshot;
+})()`;
+
+function buildInspectLocalCartScript(expectedListingId: string | null): string {
+  const encodedId = JSON.stringify(expectedListingId);
+  return `(async () => {
+    const expectedListingId = ${encodedId};
+    const CART_DB_HINT = /commerce|cart|market|shop|pubky|local/i;
+    const CART_STORE_HINT = /cart|item|commerce|basket|bag|checkout/i;
+    const CART_LS_HINT = /cart|commerce|basket|bag|market|shop/i;
+    const MAX_DBS = 10;
+    const MAX_RECORDS_PER_STORE = 50;
+
+    const indexedDbDatabases = [];
+    const indexedDbStores = [];
+
+    try {
+      const idb = window.indexedDB;
+      if (idb && typeof idb.databases === 'function') {
+        const listed = await idb.databases();
+        const named = listed.filter((entry) => typeof entry.name === 'string' && entry.name.length > 0);
+        named.sort((a, b) => Number(CART_DB_HINT.test(b.name)) - Number(CART_DB_HINT.test(a.name)));
+        for (const entry of named) indexedDbDatabases.push(entry.name);
+
+        for (const entry of named.slice(0, MAX_DBS)) {
+          const db = await new Promise((resolve) => {
+            try {
+              const req = idb.open(entry.name);
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => resolve(null);
+              req.onblocked = () => resolve(null);
+            } catch {
+              resolve(null);
+            }
+          });
+          if (!db) continue;
+          try {
+            const storeNames = Array.from(db.objectStoreNames);
+            const isCommerceDb = CART_DB_HINT.test(db.name);
+            const storesToInspect = isCommerceDb
+              ? storeNames
+              : storeNames.filter((name) => CART_STORE_HINT.test(name));
+
+            for (const storeName of storesToInspect) {
+              const inspected = await new Promise((resolve) => {
+                try {
+                  const tx = db.transaction(storeName, 'readonly');
+                  const store = tx.objectStore(storeName);
+                  const countReq = store.count();
+                  let recordCount = 0;
+                  countReq.onsuccess = () => {
+                    recordCount = typeof countReq.result === 'number' ? countReq.result : 0;
+                  };
+                  const sampleRecords = [];
+                  let matchedRecords = 0;
+                  const cursorReq = store.openCursor();
+                  let seen = 0;
+                  cursorReq.onsuccess = () => {
+                    const cursor = cursorReq.result;
+                    if (!cursor || seen >= MAX_RECORDS_PER_STORE) {
+                      resolve({ recordCount: Math.max(recordCount, seen), matchedRecords, sampleRecords });
+                      return;
+                    }
+                    seen += 1;
+                    let matches = false;
+                    if (expectedListingId) {
+                      const needle = expectedListingId.toLowerCase();
+                      if (String(cursor.key ?? '').toLowerCase().includes(needle)) {
+                        matches = true;
+                      } else {
+                        try {
+                          matches = (JSON.stringify(cursor.value) || '').toLowerCase().includes(needle);
+                        } catch {
+                          matches = String(cursor.value ?? '').toLowerCase().includes(needle);
+                        }
+                      }
+                    }
+                    if (matches) matchedRecords += 1;
+                    if (sampleRecords.length < 10) {
+                      const val = cursor.value;
+                      const fields = val && typeof val === 'object' && !Array.isArray(val)
+                        ? Object.keys(val).slice(0, 15)
+                        : [typeof val];
+                      let qty;
+                      if (val && typeof val === 'object' && !Array.isArray(val)) {
+                        for (const field of ['quantity', 'qty', 'count']) {
+                          if (typeof val[field] === 'number' && Number.isFinite(val[field])) {
+                            qty = val[field];
+                            break;
+                          }
+                        }
+                      }
+                      sampleRecords.push({
+                        key: String(cursor.key ?? '').slice(0, 80),
+                        matchesListing: matches,
+                        ...(qty !== undefined ? { quantity: qty } : {}),
+                        fields,
+                      });
+                    }
+                    cursor.continue();
+                  };
+                  cursorReq.onerror = () => resolve({ recordCount, matchedRecords, sampleRecords });
+                } catch {
+                  resolve({ recordCount: 0, matchedRecords: 0, sampleRecords: [] });
+                }
+              });
+
+              indexedDbStores.push({
+                dbName: db.name,
+                dbVersion: db.version,
+                storeName,
+                ...inspected,
+              });
+            }
+          } finally {
+            db.close();
+          }
+        }
+      }
+    } catch {
+      // IndexedDB may be restricted in some contexts; continue to localStorage.
+    }
+
+    const localStorageEntries = [];
+    try {
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const key = window.localStorage.key(i);
+        if (!key || !CART_LS_HINT.test(key)) continue;
+        const rawVal = window.localStorage.getItem(key) || '';
+        let itemCount;
+        const matchesListing = Boolean(
+          expectedListingId && rawVal.toLowerCase().includes(expectedListingId.toLowerCase()),
+        );
+        try {
+          const parsed = JSON.parse(rawVal);
+          if (Array.isArray(parsed)) {
+            itemCount = parsed.length;
+          } else if (parsed && typeof parsed === 'object') {
+            if (Array.isArray(parsed.items)) itemCount = parsed.items.length;
+            else if (Array.isArray(parsed.cart)) itemCount = parsed.cart.length;
+            else if (parsed.items && typeof parsed.items === 'object') itemCount = Object.keys(parsed.items).length;
+          }
+        } catch {
+          // Non-JSON localStorage value; substring check above still applies.
+        }
+        localStorageEntries.push({
+          key,
+          valueLength: rawVal.length,
+          ...(itemCount !== undefined ? { itemCount } : {}),
+          matchesListing,
+        });
+      }
+    } catch {
+      // Ignore storage read errors.
+    }
+
+    return { indexedDbDatabases, indexedDbStores, localStorageEntries };
+  })()`;
+}
 
 function findShopEmbedFrame(page: Page): Frame | undefined {
   return liveFrames(page).find((frame) => {
@@ -169,7 +386,7 @@ function sanitisePostMessage(raw: unknown): PostMessageRecord | undefined {
   const stringPreview =
     typeof obj.stringPreview === 'string' ? redactBuyDiagnosticText(obj.stringPreview, 100) : undefined;
   const origin = typeof obj.origin === 'string' ? redactBuyDiagnosticText(obj.origin, 120) : '';
-  const record: PostMessageRecord = {
+  return {
     atIso,
     atMs,
     frameRole,
@@ -182,7 +399,6 @@ function sanitisePostMessage(raw: unknown): PostMessageRecord | undefined {
     ...(stringPreview !== undefined ? { stringPreview } : {}),
     isAuthRelated: isAuthRelatedPostMessage({ keys, fields, stringPreview }),
   };
-  return record;
 }
 
 async function readStorageKeyPresence(target: Page | Frame): Promise<{
@@ -190,32 +406,21 @@ async function readStorageKeyPresence(target: Page | Frame): Promise<{
   session: StorageKeyPresence[];
 }> {
   const empty = { local: [] as StorageKeyPresence[], session: [] as StorageKeyPresence[] };
-  return withProbeTimeout(
-    target.evaluate(() => {
-      const readStore = (storage: Storage | undefined): Array<{ key: string; valueLength: number }> => {
-        if (!storage) return [];
-        const items: Array<{ key: string; valueLength: number }> = [];
-        try {
-          for (let i = 0; i < storage.length; i += 1) {
-            const key = storage.key(i);
-            if (!key) continue;
-            const value = storage.getItem(key);
-            items.push({ key, valueLength: value ? value.length : 0 });
-          }
-          items.sort((a, b) => a.key.localeCompare(b.key));
-        } catch {
-          return [];
-        }
-        return items;
-      };
-      return {
-        local: readStore(window.localStorage),
-        session: readStore(window.sessionStorage),
-      };
-    }),
-    empty,
-    1_500,
-  );
+  const raw = await withProbeTimeout<unknown>(target.evaluate(READ_STORAGE_KEYS_SCRIPT), empty, 1_500);
+  if (!raw || typeof raw !== 'object') return empty;
+  const obj = raw as { local?: unknown; session?: unknown };
+  const parse = (arr: unknown): StorageKeyPresence[] =>
+    Array.isArray(arr)
+      ? arr
+          .filter((item): item is { key: string; valueLength: number } =>
+            Boolean(item && typeof item === 'object' && typeof (item as { key?: unknown }).key === 'string'),
+          )
+          .map((item) => ({
+            key: item.key,
+            valueLength: typeof item.valueLength === 'number' ? item.valueLength : 0,
+          }))
+      : [];
+  return { local: parse(obj.local), session: parse(obj.session) };
 }
 
 async function captureSessionState(page: Page): Promise<SessionStateSnapshot> {
@@ -319,211 +524,29 @@ async function inspectLocalCartStore(page: Page, listingId: string | undefined):
     error: 'Timed out inspecting local cart store',
   };
 
-  const raw = await withProbeTimeout(
-    target.evaluate(async (expectedListingId: string | null) => {
-      const CART_DB_HINT = /commerce|cart|market|shop|pubky|local/i;
-      const CART_STORE_HINT = /cart|item|commerce|basket|bag|checkout/i;
-      const CART_LS_HINT = /cart|commerce|basket|bag|market|shop/i;
-      const MAX_DBS = 10;
-      const MAX_RECORDS_PER_STORE = 50;
-
-      const stringifySafe = (value: unknown): string => {
-        try {
-          return JSON.stringify(value) ?? '';
-        } catch {
-          return String(value ?? '');
-        }
-      };
-
-      const recordMatchesListing = (key: unknown, value: unknown): boolean => {
-        if (!expectedListingId) return false;
-        const needle = expectedListingId.toLowerCase();
-        if (String(key ?? '').toLowerCase().includes(needle)) return true;
-        return stringifySafe(value).toLowerCase().includes(needle);
-      };
-
-      const extractQuantity = (value: unknown): number | undefined => {
-        if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-        const obj = value as Record<string, unknown>;
-        for (const field of ['quantity', 'qty', 'count']) {
-          const candidate = obj[field];
-          if (typeof candidate === 'number' && Number.isFinite(candidate)) return candidate;
-        }
-        return undefined;
-      };
-
-      const indexedDbDatabases: string[] = [];
-      const indexedDbStores: Array<{
-        dbName: string;
-        dbVersion: number;
-        storeName: string;
-        recordCount: number;
-        matchedRecords: number;
-        sampleRecords: Array<{ key: string; matchesListing: boolean; quantity?: number; fields: string[] }>;
-      }> = [];
-
-      try {
-        const idb = window.indexedDB as IDBFactory & {
-          databases?: () => Promise<Array<{ name?: string; version?: number }>>;
-        };
-        if (idb && typeof idb.databases === 'function') {
-          const listed = await idb.databases();
-          const named = listed
-            .filter((entry): entry is { name: string; version?: number } => typeof entry.name === 'string' && entry.name.length > 0);
-          named.sort((a, b) => Number(CART_DB_HINT.test(b.name)) - Number(CART_DB_HINT.test(a.name)));
-          for (const entry of named) indexedDbDatabases.push(entry.name);
-
-          for (const entry of named.slice(0, MAX_DBS)) {
-            const db = await new Promise<IDBDatabase | null>((resolve) => {
-              try {
-                const req = idb.open(entry.name);
-                req.onsuccess = () => resolve(req.result);
-                req.onerror = () => resolve(null);
-                req.onblocked = () => resolve(null);
-              } catch {
-                resolve(null);
-              }
-            });
-            if (!db) continue;
-            try {
-              const storeNames = Array.from(db.objectStoreNames);
-              const isCommerceDb = CART_DB_HINT.test(db.name);
-              const storesToInspect = isCommerceDb
-                ? storeNames
-                : storeNames.filter((name) => CART_STORE_HINT.test(name));
-
-              for (const storeName of storesToInspect) {
-                const inspected = await new Promise<{
-                  recordCount: number;
-                  matchedRecords: number;
-                  sampleRecords: Array<{ key: string; matchesListing: boolean; quantity?: number; fields: string[] }>;
-                }>((resolve) => {
-                  try {
-                    const tx = db.transaction(storeName, 'readonly');
-                    const store = tx.objectStore(storeName);
-                    const countReq = store.count();
-                    let recordCount = 0;
-                    countReq.onsuccess = () => {
-                      recordCount = typeof countReq.result === 'number' ? countReq.result : 0;
-                    };
-                    const sampleRecords: Array<{
-                      key: string;
-                      matchesListing: boolean;
-                      quantity?: number;
-                      fields: string[];
-                    }> = [];
-                    let matchedRecords = 0;
-                    const cursorReq = store.openCursor();
-                    let seen = 0;
-                    cursorReq.onsuccess = () => {
-                      const cursor = cursorReq.result;
-                      if (!cursor || seen >= MAX_RECORDS_PER_STORE) {
-                        resolve({ recordCount: Math.max(recordCount, seen), matchedRecords, sampleRecords });
-                        return;
-                      }
-                      seen += 1;
-                      const matches = recordMatchesListing(cursor.key, cursor.value);
-                      if (matches) matchedRecords += 1;
-                      if (sampleRecords.length < 10) {
-                        const val = cursor.value;
-                        const fields =
-                          val && typeof val === 'object' && !Array.isArray(val)
-                            ? Object.keys(val as Record<string, unknown>).slice(0, 15)
-                            : [typeof val];
-                        const qty = extractQuantity(val);
-                        sampleRecords.push({
-                          key: String(cursor.key ?? '').slice(0, 80),
-                          matchesListing: matches,
-                          ...(qty !== undefined ? { quantity: qty } : {}),
-                          fields,
-                        });
-                      }
-                      cursor.continue();
-                    };
-                    cursorReq.onerror = () => resolve({ recordCount, matchedRecords, sampleRecords });
-                  } catch {
-                    resolve({ recordCount: 0, matchedRecords: 0, sampleRecords: [] });
-                  }
-                });
-
-                indexedDbStores.push({
-                  dbName: db.name,
-                  dbVersion: db.version,
-                  storeName,
-                  ...inspected,
-                });
-              }
-            } finally {
-              db.close();
-            }
-          }
-        }
-      } catch {
-        // IndexedDB may be restricted in some contexts; continue to localStorage.
-      }
-
-      const localStorageEntries: Array<{
-        key: string;
-        valueLength: number;
-        itemCount?: number;
-        matchesListing: boolean;
-      }> = [];
-      try {
-        for (let i = 0; i < window.localStorage.length; i += 1) {
-          const key = window.localStorage.key(i);
-          if (!key || !CART_LS_HINT.test(key)) continue;
-          const rawVal = window.localStorage.getItem(key) ?? '';
-          let itemCount: number | undefined;
-          const matchesListing = Boolean(
-            expectedListingId && rawVal.toLowerCase().includes(expectedListingId.toLowerCase()),
-          );
-          try {
-            const parsed: unknown = JSON.parse(rawVal);
-            if (Array.isArray(parsed)) {
-              itemCount = parsed.length;
-            } else if (parsed && typeof parsed === 'object') {
-              const obj = parsed as Record<string, unknown>;
-              if (Array.isArray(obj.items)) itemCount = obj.items.length;
-              else if (Array.isArray(obj.cart)) itemCount = obj.cart.length;
-              else if (obj.items && typeof obj.items === 'object') itemCount = Object.keys(obj.items).length;
-            }
-          } catch {
-            // Non-JSON localStorage value; substring check above still applies.
-          }
-          localStorageEntries.push({
-            key,
-            valueLength: rawVal.length,
-            ...(itemCount !== undefined ? { itemCount } : {}),
-            matchesListing,
-          });
-        }
-      } catch {
-        // Ignore storage read errors.
-      }
-
-      return { indexedDbDatabases, indexedDbStores, localStorageEntries };
-    }, listingId ?? null),
-    null,
-    3_000,
-  );
+  const raw = await withProbeTimeout<{
+    indexedDbDatabases: string[];
+    indexedDbStores: LocalCartIndexedDbStore[];
+    localStorageEntries: LocalCartLocalStorageEntry[];
+  } | null>(target.evaluate(buildInspectLocalCartScript(listingId ?? null)), null, 3_000);
 
   if (!raw) return fallback;
 
-  const indexedDbDatabases = raw.indexedDbDatabases.map((name) => redactBuyDiagnosticText(name, 80));
-  const indexedDbStores: LocalCartIndexedDbStore[] = raw.indexedDbStores.map((store) => ({
+  const indexedDbDatabases = (raw.indexedDbDatabases ?? []).map((name) => redactBuyDiagnosticText(name, 80));
+  const indexedDbStores: LocalCartIndexedDbStore[] = (raw.indexedDbStores ?? []).map((store) => ({
     dbName: redactBuyDiagnosticText(store.dbName, 80),
     dbVersion: store.dbVersion,
     storeName: redactBuyDiagnosticText(store.storeName, 80),
     recordCount: store.recordCount,
     matchedRecords: store.matchedRecords,
-    sampleRecords: store.sampleRecords.map((rec) => ({
+    sampleRecords: (store.sampleRecords ?? []).map((rec) => ({
       key: redactBuyDiagnosticText(rec.key, 80),
       matchesListing: rec.matchesListing,
       ...(rec.quantity !== undefined ? { quantity: rec.quantity } : {}),
-      fields: rec.fields.map((f) => redactBuyDiagnosticText(f, 40)),
+      fields: (rec.fields ?? []).map((f) => redactBuyDiagnosticText(f, 40)),
     })),
   }));
-  const localStorageEntries: LocalCartLocalStorageEntry[] = raw.localStorageEntries.map((entry) => ({
+  const localStorageEntries: LocalCartLocalStorageEntry[] = (raw.localStorageEntries ?? []).map((entry) => ({
     key: redactBuyDiagnosticText(entry.key, 100),
     valueLength: entry.valueLength,
     ...(entry.itemCount !== undefined ? { itemCount: entry.itemCount } : {}),
@@ -640,112 +663,128 @@ export function startBuyClickDiagnostics(page: Page, listingPath: string): BuyCl
 
   const inspectAndArmBeforeClick = async (buy: Locator): Promise<void> => {
     const inspectedAtIso = new Date().toISOString();
-    // Ensure passive postMessage monitor is installed even if page was not created via launchStagingBrowser.
     await withProbeTimeout(page.evaluate(postMessageMonitorInitScript), undefined, 1_000);
     const embedFrame = findShopEmbedFrame(page);
     if (embedFrame) {
       await withProbeTimeout(embedFrame.evaluate(postMessageMonitorInitScript), undefined, 1_000);
     }
 
+    // Inline all logic without nested named function declarations so tsx/esbuild
+    // never injects __name() into the browser-evaluated callback.
+    let evalError: string | undefined;
     const evalResult = await withProbeTimeout(
-      buy.evaluate((el) => {
-        const describe = (node: Element | null) => {
-          if (!node) return null;
-          return {
-            tag: node.tagName.toLowerCase(),
-            id: node.id || undefined,
-            testId: node.getAttribute('data-testid') || undefined,
-            role: node.getAttribute('role') || undefined,
-            classes: Array.from(node.classList || []).slice(0, 4),
+      buy
+        .evaluate((el) => {
+          const btn = el as HTMLButtonElement;
+          const reactPropsKey = Object.keys(el).find((key) => key.startsWith('__reactProps$'));
+          const reactProps = reactPropsKey
+            ? ((el as unknown as Record<string, unknown>)[reactPropsKey] as Record<string, unknown> | undefined)
+            : undefined;
+
+          const rect = el.getBoundingClientRect();
+          const hasBox = rect.width > 0 && rect.height > 0;
+          const boundingBox = hasBox
+            ? {
+                x: Math.round(rect.x),
+                y: Math.round(rect.y),
+                width: Math.round(rect.width),
+                height: Math.round(rect.height),
+              }
+            : null;
+          const center = hasBox
+            ? {
+                x: Math.round(rect.left + rect.width / 2),
+                y: Math.round(rect.top + rect.height / 2),
+              }
+            : null;
+
+          const topEl = center && el.ownerDocument ? el.ownerDocument.elementFromPoint(center.x, center.y) : null;
+          const hitSelfOrDescendant = Boolean(topEl && (topEl === el || el.contains(topEl)));
+          const covered = Boolean(topEl && !hitSelfOrDescendant);
+
+          const win = window as unknown as {
+            __e2eBuyClickCapture?: {
+              events: Array<{
+                atIso: string;
+                atMs: number;
+                isTrusted: boolean;
+                defaultPrevented: boolean;
+                target: { tag: string; id?: string; testId?: string; role?: string; classes: string[] } | null;
+              }>;
+            };
+            __e2eBuyClickHandler?: (ev: Event) => void;
+            __e2eBuyClickCleanup?: () => void;
           };
-        };
-
-        const btn = el as HTMLButtonElement;
-        const reactPropsKey = Object.keys(el).find((key) => key.startsWith('__reactProps$'));
-        const reactProps = reactPropsKey
-          ? ((el as unknown as Record<string, unknown>)[reactPropsKey] as Record<string, unknown> | undefined)
-          : undefined;
-
-        const rect = el.getBoundingClientRect();
-        const hasBox = rect.width > 0 && rect.height > 0;
-        const boundingBox = hasBox
-          ? {
-              x: Math.round(rect.x),
-              y: Math.round(rect.y),
-              width: Math.round(rect.width),
-              height: Math.round(rect.height),
+          if (typeof win.__e2eBuyClickCleanup === 'function') {
+            try {
+              win.__e2eBuyClickCleanup();
+            } catch {
+              // Ignore prior cleanup errors.
             }
-          : null;
-        const center = hasBox
-          ? {
-              x: Math.round(rect.left + rect.width / 2),
-              y: Math.round(rect.top + rect.height / 2),
-            }
-          : null;
-
-        const topEl = center && el.ownerDocument ? el.ownerDocument.elementFromPoint(center.x, center.y) : null;
-        const hitSelfOrDescendant = Boolean(topEl && (topEl === el || el.contains(topEl)));
-        const covered = Boolean(topEl && !hitSelfOrDescendant);
-
-        // Install capture-phase click listener on the Buy button itself.
-        const win = window as unknown as {
-          __e2eBuyClickCapture?: {
-            events: Array<{
+          }
+          const capture = {
+            events: [] as Array<{
               atIso: string;
               atMs: number;
               isTrusted: boolean;
               defaultPrevented: boolean;
-              target: ReturnType<typeof describe>;
-            }>;
+              target: { tag: string; id?: string; testId?: string; role?: string; classes: string[] } | null;
+            }>,
           };
-          __e2eBuyClickCleanup?: () => void;
-        };
-        if (typeof win.__e2eBuyClickCleanup === 'function') {
-          try {
-            win.__e2eBuyClickCleanup();
-          } catch {
-            // Ignore prior cleanup errors.
-          }
-        }
-        const capture = {
-          events: [] as Array<{
-            atIso: string;
-            atMs: number;
-            isTrusted: boolean;
-            defaultPrevented: boolean;
-            target: ReturnType<typeof describe>;
-          }>,
-        };
-        const listener = (ev: Event) => {
-          capture.events.push({
-            atIso: new Date().toISOString(),
-            atMs: Date.now(),
-            isTrusted: Boolean(ev.isTrusted),
-            defaultPrevented: Boolean(ev.defaultPrevented),
-            target: describe(ev.target instanceof Element ? ev.target : null),
-          });
-        };
-        el.addEventListener('click', listener, { capture: true });
-        win.__e2eBuyClickCapture = capture;
-        win.__e2eBuyClickCleanup = () => {
-          el.removeEventListener('click', listener, { capture: true });
-        };
+          win.__e2eBuyClickHandler = (ev: Event) => {
+            const node = ev.target instanceof Element ? ev.target : null;
+            capture.events.push({
+              atIso: new Date().toISOString(),
+              atMs: Date.now(),
+              isTrusted: Boolean(ev.isTrusted),
+              defaultPrevented: Boolean(ev.defaultPrevented),
+              target: node
+                ? {
+                    tag: node.tagName.toLowerCase(),
+                    id: node.id || undefined,
+                    testId: node.getAttribute('data-testid') || undefined,
+                    role: node.getAttribute('role') || undefined,
+                    classes: Array.from(node.classList || []).slice(0, 4),
+                  }
+                : null,
+            });
+          };
+          el.addEventListener('click', win.__e2eBuyClickHandler, { capture: true });
+          win.__e2eBuyClickCapture = capture;
+          win.__e2eBuyClickCleanup = () => {
+            if (win.__e2eBuyClickHandler) {
+              el.removeEventListener('click', win.__e2eBuyClickHandler, { capture: true });
+              win.__e2eBuyClickHandler = undefined;
+            }
+          };
 
-        return {
-          disabled: Boolean(btn.disabled),
-          ariaDisabled: el.getAttribute('aria-disabled'),
-          ariaBusy: el.getAttribute('aria-busy'),
-          hasReactProps: Boolean(reactPropsKey),
-          reactPropsKey,
-          hasReactOnClick: Boolean(reactProps && typeof reactProps.onClick === 'function'),
-          reactDisabled: typeof reactProps?.disabled === 'boolean' ? reactProps.disabled : null,
-          boundingBox,
-          center,
-          elementAtCenter: describe(topEl),
-          hitSelfOrDescendant,
-          covered,
-        };
-      }),
+          return {
+            disabled: Boolean(btn.disabled),
+            ariaDisabled: el.getAttribute('aria-disabled'),
+            ariaBusy: el.getAttribute('aria-busy'),
+            hasReactProps: Boolean(reactPropsKey),
+            reactPropsKey,
+            hasReactOnClick: Boolean(reactProps && typeof reactProps.onClick === 'function'),
+            reactDisabled: typeof reactProps?.disabled === 'boolean' ? reactProps.disabled : null,
+            boundingBox,
+            center,
+            elementAtCenter: topEl
+              ? {
+                  tag: topEl.tagName.toLowerCase(),
+                  id: topEl.id || undefined,
+                  testId: topEl.getAttribute('data-testid') || undefined,
+                  role: topEl.getAttribute('role') || undefined,
+                  classes: Array.from(topEl.classList || []).slice(0, 4),
+                }
+              : null,
+            hitSelfOrDescendant,
+            covered,
+          };
+        })
+        .catch((error: unknown) => {
+          evalError = error instanceof Error ? error.message : String(error);
+          return null;
+        }),
       null,
       2_000,
     );
@@ -764,7 +803,7 @@ export function startBuyClickDiagnostics(page: Page, listingPath: string): BuyCl
         elementAtCenter: null,
         hitSelfOrDescendant: false,
         covered: false,
-        error: 'Buy button pre-click evaluate timed out',
+        error: evalError ? redactBuyDiagnosticText(evalError, 120) : 'Buy button pre-click evaluate timed out',
       };
     } else {
       clickCaptureArmed = true;
@@ -785,7 +824,6 @@ export function startBuyClickDiagnostics(page: Page, listingPath: string): BuyCl
       };
     }
 
-    // Check whether a host-page overlay covers the shop-embed iframe at the Buy button's page coordinates.
     const pageBox = await withProbeTimeout(buy.boundingBox(), null, 1_000);
     if (pageBox && pageBox.width > 0 && pageBox.height > 0) {
       const pageCx = pageBox.x + pageBox.width / 2;
@@ -828,22 +866,7 @@ export function startBuyClickDiagnostics(page: Page, listingPath: string): BuyCl
     const embedFrame = findShopEmbedFrame(page);
     const target: Page | Frame = embedFrame ?? page;
     const raw = await withProbeTimeout<{ events?: unknown[] } | null>(
-      target.evaluate(() => {
-        const win = window as unknown as {
-          __e2eBuyClickCapture?: { events?: unknown[] };
-          __e2eBuyClickCleanup?: () => void;
-        };
-        const snapshot = win.__e2eBuyClickCapture ? { events: [...(win.__e2eBuyClickCapture.events ?? [])] } : null;
-        if (typeof win.__e2eBuyClickCleanup === 'function') {
-          try {
-            win.__e2eBuyClickCleanup();
-          } catch {
-            // Ignore cleanup errors.
-          }
-          win.__e2eBuyClickCleanup = undefined;
-        }
-        return snapshot;
-      }),
+      target.evaluate(READ_CLICK_CAPTURE_SCRIPT),
       null,
       1_500,
     );
