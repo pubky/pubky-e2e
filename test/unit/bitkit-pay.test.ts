@@ -27,6 +27,7 @@ import {
   writePaykitLatencyReport,
 } from '../../src/lib/paykit-latency';
 import {
+  extractBitkitDiagnosticLines,
   filterPaykitLogcat,
   parseDurationMs,
   parseLogcatTimestampMs,
@@ -226,6 +227,41 @@ describe('paykit-logcat', () => {
       'https://staging.pubky.app/shop-embed/api/marketplace/zaq1st6ezgsubtpmekrq4ju51nz4fph1mo94yr1uh1jmhbqdqppo/cart?token=secret',
     );
     assert.equal(out, 'staging.pubky.app/shop-embed/api/marketplace/[REDACTED:PUBKEY]/cart');
+  });
+
+  it('extracts restore-timeout, KeepContactPaymentsOnUseCase, and restore-pending lines with 8-char pubkey prefixes', () => {
+    const fullPubkey = 'zaq1st6ezgsubtpmekrq4ju51nz4fph1mo94yr1uh1jmhbqdqppo';
+    const raw = [
+      '12-15 17:17:10.001 I APP : 2026-12-15 17:17:10.000 INFO [BackupRepo.kt:120] Full restore starting',
+      "12-15 17:17:20.111 I APP : 2026-12-15 17:17:20.110 INFO [LightningRepo.kt:355] Waiting for node to run before executing 'revealReceiveAddresses'",
+      '12-15 17:17:34.123 W APP : 2026-12-15 17:17:34.122 WARN [WalletViewModel.kt:412] waitForRestoreIfNeeded timeout, proceeding anyway',
+      `12-15 17:17:34.600 I KeepContactPaymentsOnUseCase: Turning private payments on for the current profile pubkey=${fullPubkey}`,
+      `12-15 17:17:34.706 W APP : 2026-12-15 17:17:34.705 WARN [KeepContactPaymentsOnUseCase.kt:82] Failed to turn public payments on [WalletBackupRestorePendingError='Wallet backup restoration is incomplete. Retry the restore before continuing.'] peer=pubky${fullPubkey}`,
+      '12-15 17:17:34.707 W APP : at to.bitkit.data.keychain.WalletRestoreStateKt.requireWalletRestoreComplete(WalletRestoreState.kt:11)',
+      '12-15 17:17:35.000 I KeepContactPaymentsOnUseCase: mnemonic=abandon ability able',
+    ].join('\n');
+
+    const filtered = filterPaykitLogcat(scrubPaykitLogcat(raw));
+    assert.ok(filtered.includes('waitForRestoreIfNeeded timeout'));
+    assert.ok(filtered.includes('KeepContactPaymentsOnUseCase'));
+    assert.ok(filtered.includes('WalletBackupRestorePendingError'));
+    assert.ok(filtered.includes('WalletRestoreState'));
+
+    const lines = extractBitkitDiagnosticLines(raw);
+    assert.equal(lines.length, 6);
+    assert.equal(lines[0].level, 'STEP');
+    assert.equal(lines[0].timestamp, '12-15 17:17:10.001');
+    assert.equal(lines[2].level, 'WARN');
+    assert.ok(lines[2].message.includes('waitForRestoreIfNeeded timeout, proceeding anyway'));
+    assert.equal(lines[3].level, 'STEP');
+    assert.ok(lines[3].message.includes('pubkey=zaq1st6e…'));
+    assert.ok(!lines[3].message.includes(fullPubkey));
+    assert.equal(lines[4].level, 'WARN');
+    assert.ok(lines[4].message.includes('Failed to turn public payments on'));
+    assert.ok(lines[4].message.includes('WalletBackupRestorePendingError'));
+    assert.ok(lines[4].message.includes('peer=pubkyzaq1st6e…'));
+    assert.ok(!lines[4].message.includes(fullPubkey));
+    assert.equal(lines.some((entry) => entry.message.includes('abandon')), false);
   });
 });
 

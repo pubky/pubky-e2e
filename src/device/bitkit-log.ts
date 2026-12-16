@@ -3,16 +3,38 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { redact } from '../lib/env';
 import {
+  extractBitkitDiagnosticLines,
   filterPaykitLogcat,
   parsePaykitLogcatFindings,
   scrubPaykitLogcat,
+  type BitkitDiagnosticLine,
   type PaykitLogcatFindings,
 } from '../lib/paykit-logcat';
 import { safeTraceLine, writePaykitTrace } from '../lib/paykit-trace';
 import { noteAuthLogExcerpt } from '../lib/videos';
 
 const INTERESTING =
-  /republish|Stopped waiting for Pubky identity republishing|Finished Paykit operation|queue=|work=|\b408\b|\b429\b|httprelay|inbox/i;
+  /republish|Stopped waiting for Pubky identity republishing|Finished Paykit operation|queue=|work=|\b408\b|\b429\b|httprelay|inbox|KeepContactPaymentsOnUseCase|Turning (?:private|public) payments on|Failed to turn (?:private|public) payments on|WalletRestoreState|WalletBackupRestorePendingError|waitForRestoreIfNeeded/i;
+
+const emittedDiagnosticLines = new Set<string>();
+
+/**
+ * Surfaces newly seen Bitkit restore-timeout, restore-pending, and
+ * KeepContactPaymentsOnUseCase lines as redacted STEP / STEP WARN lines with
+ * their in-text logcat timestamps (pubkeys shortened to 8-char prefixes).
+ */
+export function logBitkitDiagnosticLines(scope: string, rawLogcat: string): BitkitDiagnosticLine[] {
+  const lines = extractBitkitDiagnosticLines(rawLogcat);
+  const emitted: BitkitDiagnosticLine[] = [];
+  for (const entry of lines) {
+    if (emittedDiagnosticLines.has(entry.message)) continue;
+    emittedDiagnosticLines.add(entry.message);
+    emitted.push(entry);
+    const prefix = entry.level === 'WARN' ? `STEP WARN ${scope}: bitkit-logcat` : `STEP ${scope}: bitkit-logcat`;
+    console.log(`${prefix} ${entry.message}`);
+  }
+  return emitted;
+}
 
 export function scrubBitkitLog(text: string): string {
   return redact(text)
@@ -93,7 +115,9 @@ export function clearBitkitLogcat(): void {
  * The excerpt is redacted and limited to relay and Paykit timing lines.
  */
 export function saveAuthWindowLogcat(journey: string): string[] {
-  const scrubbed = scrubLogLinesForDisk(readBitkitLogcat());
+  const raw = readBitkitLogcat();
+  logBitkitDiagnosticLines(`${journey} auth`, raw);
+  const scrubbed = scrubLogLinesForDisk(raw);
   const directory = path.resolve('artifacts', 'device');
   fs.mkdirSync(directory, { recursive: true });
   const slug = journey.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'auth';
@@ -116,7 +140,7 @@ export function saveAuthWindowLogcat(journey: string): string[] {
 }
 
 const PAYMENT_FOCUS =
-  /Paykit|payment request|PaymentRequest|allPaymentRequests|readPaymentRequests|inbox|httprelay|homeserver|republish|Sending |broadcast|\b(408|429|500|502|503)\b/i;
+  /Paykit|payment request|PaymentRequest|allPaymentRequests|readPaymentRequests|inbox|httprelay|homeserver|republish|Sending |broadcast|\b(408|429|500|502|503)\b|KeepContactPaymentsOnUseCase|Turning (?:private|public) payments on|Failed to turn (?:private|public) payments on|WalletRestoreState|WalletBackupRestorePendingError|waitForRestoreIfNeeded/i;
 const PAYMENT_LDK = /Incremental sync of primary|Sync of Lightning wallet finished|SyncCompleted/i;
 const PAYMENT_NOISE = /Fee rate estimation|Fee rate cache|timer_tick_occurred|Created PSBT|OnionMessage|PeerManager/i;
 
@@ -150,7 +174,9 @@ export function readFullBitkitLogcat(): string {
 
 /** Redacted Paykit, payment-request, LDK, and relay lines for one milestone window. */
 export function savePaymentWindowLogcat(label: string): string[] {
-  const raw = scrubBitkitLog(readBitkitLogcat())
+  const fullRaw = readBitkitLogcat();
+  logBitkitDiagnosticLines(label, fullRaw);
+  const raw = scrubBitkitLog(fullRaw)
     .split('\n')
     .map((line) => safeTraceLine(line))
     .filter((line) => line.length > 0 && !PAYMENT_NOISE.test(line) && !/[A-Za-z0-9+/=]{40,}/.test(line));
@@ -167,7 +193,9 @@ export function savePaymentWindowLogcat(label: string): string[] {
  * into artifacts/paykit/, and returns parsed Paykit findings for latency reporting.
  */
 export function saveFullPaymentLogcatSlice(referenceMs = Date.now()): PaykitLogcatFindings {
-  const scrubbed = scrubPaykitLogcat(readFullBitkitLogcat());
+  const fullRaw = readFullBitkitLogcat();
+  logBitkitDiagnosticLines('payment-window', fullRaw);
+  const scrubbed = scrubPaykitLogcat(fullRaw);
   const filtered = filterPaykitLogcat(scrubbed);
   const directory = path.resolve('artifacts', 'paykit');
   fs.mkdirSync(directory, { recursive: true });

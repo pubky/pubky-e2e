@@ -2,7 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import logger from '@wdio/logger';
 import { elementById, restoreWallet, swipeFullScreen } from '@bitkit/helpers/actions';
-import { clearBitkitLogcat, readBitkitLogcat, scrubBitkitLog } from './bitkit-log';
+import {
+  clearBitkitLogcat,
+  logBitkitDiagnosticLines,
+  readFullBitkitLogcat,
+} from './bitkit-log';
+import { redactBitkitDiagnosticLine } from '../lib/paykit-logcat';
 import { diagnosticVisibleRestoreControls } from './diagnostics';
 import {
   isAndroidRecording,
@@ -26,7 +31,7 @@ const SHEET_CLICKS = [
 const SHEET_SWIPES = ['QuickpayIntro-button', 'BackupIntroViewDescription'] as const;
 
 const RESTORE_LOG =
-  /vss|ldk|electrum|electrs|spark|breez|firebase|spending balance|channel|restore|waitForRestoreIfNeeded|WalletRestoreError|GetStarted/i;
+  /vss|ldk|electrum|electrs|spark|breez|firebase|spending balance|channel|restore|waitForRestoreIfNeeded|revealReceiveAddresses|Full restore starting|WalletRestoreError|WalletRestoreState|WalletBackupRestorePendingError|requireWalletRestoreComplete|KeepContactPaymentsOnUseCase|Turning (?:private|public) payments on|Failed to turn (?:private|public) payments on|GetStarted/i;
 
 const SHEET_CLICK_PATTERN = `^(${SHEET_CLICKS.join('|')})$`;
 const SHEET_SWIPE_PATTERN = `^(${SHEET_SWIPES.join('|')})$`;
@@ -127,22 +132,24 @@ async function visibleControls(): Promise<string[]> {
  * The process filter keeps LDK lines from that app. Secret values are redacted.
  */
 function restoreExcerpt(text: string): string[] {
-  return scrubBitkitLog(text)
+  return text
     .split('\n')
-    .map((line) => line.replace(/\s+/g, ' ').trim().slice(0, 220))
-    .filter((line) => line.length > 0 && RESTORE_LOG.test(line))
-    .filter((line) => !/privatekey|mnemonic|pubkyauth|authorization|httprelay|inbox\/|secret=/i.test(line))
-    .filter((line) => !/[A-Za-z0-9+/=]{40,}/.test(line))
-    .slice(-80);
+    .filter((line) => RESTORE_LOG.test(line))
+    .map((line) => redactBitkitDiagnosticLine(line).slice(0, 360))
+    .filter((line) => line.length > 0)
+    .filter((line) => !/pubkyauth|authorization|httprelay|inbox\/|secret=/i.test(line))
+    .slice(-120);
 }
 
-/** Writes a small restore note on every attempt, including when a later retry passes. */
+/** Writes a restore note and surfaces restore-timeout / KeepContactPaymentsOnUseCase STEP/WARN lines. */
 export function saveRestoreNote(label: string, visible: string[]): string[] {
   const directory = path.resolve('artifacts', 'restore');
   fs.mkdirSync(directory, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'restore';
-  const excerpt = restoreExcerpt(readBitkitLogcat());
+  const fullLogcat = readFullBitkitLogcat();
+  logBitkitDiagnosticLines(label, fullLogcat);
+  const excerpt = restoreExcerpt(fullLogcat);
   const body = [
     `label: ${label}`,
     `visible: ${visible.join(', ') || 'none of the known controls'}`,
