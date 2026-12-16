@@ -12,6 +12,16 @@ on:
         required: false
         default: "Bitkit"
         type: string
+      run_buy_repro:
+        description: "Run the isolated Buy-click dropped-click repro probe"
+        required: false
+        default: false
+        type: boolean
+      buy_repro_attempts:
+        description: "Number of independent Buy-click repro attempts (default 10)"
+        required: false
+        default: "10"
+        type: string
   pull_request:
     paths:
       - src/**
@@ -402,5 +412,157 @@ jobs:
             artifacts/paykit/**
             artifacts/restore/**
             artifacts/device/**
+          if-no-files-found: ignore
+          retention-days: 5
+
+  buy-click-repro:
+    name: Buy-click repro probe (isolated)
+    needs: e2e-android
+    if: always() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.run_buy_repro))
+    concurrency:
+      group: e2e-android-bitkit-seeds
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PUBKY_APP_BASE_URL: https://staging.pubky.app
+      BACKEND: regtest
+      APP_ID_ANDROID: to.bitkit.dev
+      AUT_FILENAME: bitkit_e2e.apk
+      CI: "true"
+      BITKIT_APK_REFRESH: "1"
+      BITKIT_APK_WAIT_SECONDS: "4800"
+      BITKIT_APK_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.bitkit_version || '' }}
+      BUY_REPRO_ATTEMPTS: ${{ github.event_name == 'workflow_dispatch' && inputs.buy_repro_attempts || '10' }}
+      STAGING_BASIC_AUTH_USER: ${{ secrets.STAGING_BASIC_AUTH_USER }}
+      STAGING_BASIC_AUTH_PASS: ${{ secrets.STAGING_BASIC_AUTH_PASS }}
+      STAGING_SMS_NUMBER: ${{ secrets.STAGING_SMS_NUMBER }}
+      STAGING_SMS_CODE: ${{ secrets.STAGING_SMS_CODE }}
+      BITKIT_SELLER_SEED: ${{ secrets.BITKIT_SELLER_SEED }}
+      BITKIT_BUYER_SEED: ${{ secrets.BITKIT_BUYER_SEED }}
+      BLOCKTANK_REGTEST_AUTH: ${{ secrets.BLOCKTANK_REGTEST_AUTH }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve Bitkit APK release tag
+        id: apk_tag
+        run: |
+          set -euo pipefail
+          if [ -n "${BITKIT_APK_VERSION:-}" ]; then
+            case "$BITKIT_APK_VERSION" in
+              bitkit-*) tag="$BITKIT_APK_VERSION" ;;
+              *) tag="bitkit-$BITKIT_APK_VERSION" ;;
+            esac
+          else
+            tag="$(
+              gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+                --jq '[.[] | select(.draft | not) | select(.prerelease | not) | select(.tag_name | startswith("bitkit-")) | select(any(.assets[]; .name == "bitkit_e2e.apk"))][0].tag_name // ""'
+            )"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Bitkit APK
+        if: steps.apk_tag.outputs.tag != ''
+        id: apk_cache
+        uses: actions/cache@v4
+        with:
+          path: aut/bitkit_e2e.apk
+          key: bitkit-apk-${{ steps.apk_tag.outputs.tag }}
+
+      - name: Download Bitkit APK
+        if: steps.apk_cache.outputs.cache-hit != 'true'
+        run: bash scripts/fetch-bitkit-apk.sh
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Mask derived secret values
+        run: npx tsx scripts/mask-derived-secrets.ts
+
+      - name: Cache Playwright Chromium
+        id: playwright_cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Chromium
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.playwright_cache.outputs.cache-hit }}" = "true" ]; then
+            npx playwright-core install-deps chromium
+          else
+            npx playwright-core install chromium --with-deps
+          fi
+
+      - name: Fetch Bitkit E2E helpers
+        run: bash scripts/fetch-bitkit-e2e.sh
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: AVD cache
+        uses: actions/cache@v4
+        id: avd-cache
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-33-x86_64-pixel_6-p2048
+
+      - name: Free disk for the emulator userdata image
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/share/powershell \
+            /usr/local/share/boost \
+            /opt/ghc \
+            /usr/local/lib/android/sdk/ndk \
+            /usr/local/.ghcup || true
+          sudo apt-get clean
+
+      - name: Proton egress
+        id: proton
+        env:
+          PROTONVPN_WG_CONFIG: ${{ secrets.PROTONVPN_WG_CONFIG }}
+        run: bash scripts/proton-egress.sh
+
+      - name: Run isolated Buy-click repro probe
+        timeout-minutes: 60
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          profile: pixel_6
+          api-level: 33
+          arch: x86_64
+          avd-name: Pixel_6
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
+          script: |
+            bash scripts/verify-emulator-egress.sh
+            bash scripts/hide-android-navigation.sh
+            npx wdio run ./wdio.android.conf.ts --spec ./test/specs/buy-click-repro.e2e.ts
+
+      - name: Stop Proton egress
+        if: always()
+        run: bash scripts/proton-egress-down.sh
+
+      - name: Upload Buy-click repro diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buy-click-repro-diagnostics-${{ github.run_attempt }}
+          path: artifacts/diagnostics/**
           if-no-files-found: ignore
           retention-days: 5
