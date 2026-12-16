@@ -9,6 +9,10 @@ import {
   type PaykitLogcatFindings,
 } from '../lib/paykit-logcat';
 import { safeTraceLine, writePaykitTrace } from '../lib/paykit-trace';
+import {
+  extractSellerLogcatEvents,
+  type SellerPreReinstallLogcatSummary,
+} from '../lib/seller-readiness-diagnostics';
 import { noteAuthLogExcerpt } from '../lib/videos';
 
 const INTERESTING =
@@ -180,4 +184,61 @@ export function saveFullPaymentLogcatSlice(referenceMs = Date.now()): PaykitLogc
     `Paykit full logcat saved (${scrubbed.split('\n').length} lines full, ${filtered ? filtered.trimEnd().split('\n').length : 0} lines filtered; resolveMs=${findings.resolveMs ?? 'none'}, rejections=${findings.presentationRejections.length}, ops=${findings.paykitOpQueueSummary.length}).`,
   );
   return findings;
+}
+
+/**
+ * Captures the seller's full redacted Bitkit logcat (plus ActivityTaskManager /
+ * ActivityManager foreground events for to.bitkit.dev) right before buyer wallet
+ * reinstall (removeApp clears logcat and kills the seller process).
+ */
+export function saveSellerPreReinstallLogcat(): SellerPreReinstallLogcatSummary {
+  const capturedAtIso = new Date().toISOString();
+  const appLogcat = readFullBitkitLogcat();
+  let systemLifecycleLines = '';
+  try {
+    const rawSystem = execFileSync('adb', ['logcat', '-d', '-s', 'ActivityTaskManager:I', 'ActivityManager:I'], {
+      encoding: 'utf8',
+      timeout: 20_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    systemLifecycleLines = rawSystem
+      .split('\n')
+      .filter((line) => line.includes('to.bitkit.dev'))
+      .join('\n');
+  } catch {
+    // System lifecycle filter is best-effort.
+  }
+
+  const combined = systemLifecycleLines
+    ? `${appLogcat}\n--- system foreground/lifecycle (to.bitkit.dev) ---\n${systemLifecycleLines}\n`
+    : appLogcat;
+  const scrubbed = scrubLogLinesForDisk(scrubPaykitLogcat(combined));
+  const directory = path.resolve('artifacts', 'diagnostics');
+  fs.mkdirSync(directory, { recursive: true });
+  const stamp = capturedAtIso.replace(/[:.]/g, '-');
+  const fullPath = path.join(directory, `seller-pre-reinstall-${stamp}.logcat.txt`);
+  fs.writeFileSync(fullPath, scrubbed.endsWith('\n') ? scrubbed : `${scrubbed}\n`, 'utf8');
+  const artifactPath = path.relative(process.cwd(), fullPath).replace(/\\/g, '/');
+
+  const events = extractSellerLogcatEvents(scrubbed);
+  console.log(
+    `STEP seller: pre-reinstall logcat saved (${events.totalLines} lines -> ${artifactPath}; ` +
+      `publicToggle=${events.turningPublicPaymentsLines.length}, ` +
+      `privateToggle=${events.turningPrivatePaymentsLines.length}, ` +
+      `restorePending=${events.restorePendingLines.length}, ` +
+      `foreground=${events.foregroundLifecycleLines.length})`,
+  );
+  for (const line of events.turningPublicPaymentsLines.slice(-6)) {
+    console.log(`STEP seller: pre-reinstall logcat ${line}`);
+  }
+
+  return {
+    capturedAtIso,
+    totalLines: events.totalLines,
+    artifactPath,
+    turningPublicPaymentsLines: events.turningPublicPaymentsLines,
+    turningPrivatePaymentsLines: events.turningPrivatePaymentsLines,
+    restorePendingLines: events.restorePendingLines,
+    foregroundLifecycleLines: events.foregroundLifecycleLines,
+  };
 }

@@ -34,6 +34,7 @@ export type PublishedListing = {
   listingUrl: string;
   listingPath: string;
   sellerPubky: string;
+  sellerMePaymentConfigUrl?: string;
 };
 
 /** Publish lands on the edit page for digital delivery. Guests read the public listing. */
@@ -200,7 +201,9 @@ export async function signInSellerAndPublish(
   );
 
   let stopKeepAlive: (() => void) | undefined;
-  const sellerPaymentConfig = attachPaymentConfigLogger(web.page, 'seller');
+  const sellerPaymentConfig = attachPaymentConfigLogger(web.page, 'seller', {
+    knownSellerPubky: webSellerPubky,
+  });
   try {
     stopKeepAlive = keepAppiumAlive();
     await runStep(`${logPrefix}: connect receiving`, async () => {
@@ -248,7 +251,10 @@ export async function signInSellerAndPublish(
     }, (published) => published.listingPath);
 
     await runStep(`${logPrefix}: verify public`, () => assertPublicListing(web, listing.listingUrl, title));
-    return listing;
+    return {
+      ...listing,
+      ...(sellerPaymentConfig.latestMeUrl() ? { sellerMePaymentConfigUrl: sellerPaymentConfig.latestMeUrl() } : {}),
+    };
   } finally {
     sellerPaymentConfig.stop();
     stopKeepAlive?.();
