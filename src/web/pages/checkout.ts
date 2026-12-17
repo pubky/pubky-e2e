@@ -937,7 +937,7 @@ export async function verifySellerPackingSlipAddress(
     );
   }
 
-  const closeButton = dialog.getByRole('button', { name: /^close$/i });
+  const closeButton = dialog.locator('[data-slot="dialog-footer"]').getByRole('button', { name: /^close$/i });
   await closeButton.click();
   await dialog.waitFor({ state: 'hidden', timeout: 10_000 });
 }
