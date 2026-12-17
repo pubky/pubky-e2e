@@ -267,7 +267,7 @@ jobs:
 
       - name: Run Android tests
         id: android_e2e
-        timeout-minutes: 100
+        timeout-minutes: 150
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -326,7 +326,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: paykit-latency
-          path: artifacts/paykit-latency.json
+          path: artifacts/paykit-latency*.json
           if-no-files-found: ignore
           retention-days: 30
 
@@ -366,6 +366,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 5
 
+      - name: Upload physical marketplace video
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-marketplace-physical-bitkit
+          path: artifacts/videos/marketplace-physical-bitkit/marketplace-physical-bitkit.mp4
+          if-no-files-found: ignore
+          retention-days: 5
+
       - name: Upload signup debug
         if: failure()
         uses: actions/upload-artifact@v4
@@ -397,6 +406,25 @@ jobs:
             !artifacts/videos/marketplace-sell-buy-bitkit/browser-*.webm
             !artifacts/videos/marketplace-sell-buy-bitkit/.scratch-*
             artifacts/web/marketplace-sell-buy-bitkit/**
+            artifacts/diagnostics/**
+            artifacts/paykit/**
+            artifacts/restore/**
+            artifacts/device/**
+          if-no-files-found: ignore
+          retention-days: 5
+
+      - name: Upload physical marketplace debug
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-marketplace-physical-bitkit
+          path: |
+            artifacts/videos/marketplace-physical-bitkit/**
+            !artifacts/videos/marketplace-physical-bitkit/marketplace-physical-bitkit.mp4
+            !artifacts/videos/marketplace-physical-bitkit/android-*.mp4
+            !artifacts/videos/marketplace-physical-bitkit/browser-*.webm
+            !artifacts/videos/marketplace-physical-bitkit/.scratch-*
+            artifacts/web/marketplace-physical-bitkit/**
             artifacts/diagnostics/**
             artifacts/paykit/**
             artifacts/restore/**

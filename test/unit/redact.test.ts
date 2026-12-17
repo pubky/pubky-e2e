@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
-import { redact, redactDeviceXml } from '../../src/lib/env';
+import { redact, redactDeviceXml, shortPubky } from '../../src/lib/env';
 
 const SAVED_ENV = { ...process.env };
 
@@ -60,5 +60,22 @@ describe('redact and redactDeviceXml', () => {
     assert.ok(!out.includes('abandon'));
     assert.ok(!out.includes('ability'));
     assert.ok(out.includes('text="1500"'));
+  });
+
+  it('truncates pubkeys to 8-character prefixes via shortPubky', () => {
+    assert.equal(shortPubky('pubky6ihdj1drd8o6w5u3qt59n84nu5nue6cbrmdhuowe7nunfrm9dfjo'), '6ihdj1dr…');
+    assert.equal(shortPubky('6ihdj1drd8o6w5u3qt59n84nu5nue6cbrmdhuowe7nunfrm9dfjo'), '6ihdj1dr…');
+    assert.equal(shortPubky('   '), 'unknown');
+  });
+
+  it('redacts PEM private keys and wrapped delivery key / envelope fields', () => {
+    const sample = [
+      '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj\n-----END PRIVATE KEY-----',
+      '{"wrappedPrivateKey":"secretWrappedBytes","delivery_address_envelope":"ciphertextBlob"}',
+    ].join('\n');
+    const out = redact(sample);
+    assert.ok(!out.includes('MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj'));
+    assert.ok(!out.includes('secretWrappedBytes'));
+    assert.ok(!out.includes('ciphertextBlob'));
   });
 });

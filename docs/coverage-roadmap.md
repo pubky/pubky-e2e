@@ -8,6 +8,7 @@ What pubky-e2e already runs, and which flows are worth adding next. Ranked by th
 | --- | --- | --- |
 | signup-sms-bitkit | SMS sign-up on staging, approved in a fresh Bitkit wallet, pubky matches, a post is published. | PR #9 |
 | marketplace-sell-buy-bitkit | The seller publishes one digital listing, then the buyer signs in as restored `wallet1` (no SMS sign-up), pays in Bitkit, opens digital delivery text, and both scoped order cards show paid. One video, switching from the seller browser to the buyer browser. | PR #10 |
+| marketplace-physical-bitkit | The seller ensures a published delivery encryption key on this device (idempotently handling first-time creation or already-configured keys), publishes a physical Heinz Baked Beans print listing with flat shipping and package dimensions, then the buyer signs in as restored `wallet1`, enters a shipping address, pays item + shipping in Bitkit, seller verifies decrypted address on the packing slip and marks the order shipped with tracking, and buyer confirms delivery so both sides reach delivered/completed. | `test/specs/marketplace-physical-bitkit.e2e.ts` |
 
 CI exits through a Swiss Proton WireGuard tunnel because staging refuses selling from EU, UK, and US addresses. Each test uploads its own combined video, kept for 5 days. A small restore note is uploaded on every attempt. Logs, screenshots, page source, and the wider logcat are uploaded only when the job fails, also for 5 days.
 
