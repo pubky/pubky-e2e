@@ -410,7 +410,7 @@ export async function assertPublicListing(
       if (options?.shippingSats) {
         const formattedShipping = options.shippingSats.replace(/(\d)(?=(\d{3})+$)/g, '$1[,\\s\\u00a0\\u202f]?');
         const shippingPattern = new RegExp(`shipping.*${formattedShipping}`, 'i');
-        const shippingLine = detailHeader.locator('p').filter({ hasText: shippingPattern });
+        const shippingLine = detailHeader.locator('[data-slot="badge"], p').filter({ hasText: shippingPattern });
         await shippingLine.waitFor({ state: 'visible', timeout: 15_000 });
         const shippingCount = await shippingLine.count();
         if (shippingCount !== 1) {
