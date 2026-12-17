@@ -336,11 +336,79 @@ export async function keepOnlyThisListing(page: Page, title: string): Promise<st
   return removed > 0 ? `one line, removed ${removed} stale` : 'one line';
 }
 
+export type ShippingAddressInput = {
+  name: string;
+  countryCode: string;
+  countryName?: string;
+  line1: string;
+  line2?: string;
+  city: string;
+  region: string;
+  postalCode: string;
+};
+
+export type ShipmentInput = {
+  carrier: string;
+  trackingNumber: string;
+};
+
+export type OrderStatusKind = 'paid' | 'shipped' | 'delivered';
+
 export type PayFromCartOptions = {
   title?: string;
   expectedSats?: number;
+  shippingAddress?: ShippingAddressInput;
   latestPaymentConfig?: () => string | undefined;
 };
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Fills the checkout "Delivery address" section for a physical order.
+ * Dismisses any OpenStreetMap autocomplete suggestions so field values stay deterministic.
+ */
+export async function fillCheckoutShippingAddress(page: Page, address: ShippingAddressInput): Promise<void> {
+  const frame = shopFrame(page);
+  const section = frame.locator('section[aria-label="Delivery address"]');
+  await section.waitFor({ state: 'visible', timeout: 30_000 });
+
+  const nameInput = section.locator('input[name="name"]');
+  await nameInput.waitFor({ state: 'visible', timeout: 15_000 });
+  await nameInput.fill(address.name);
+
+  const countrySelect = section.getByTestId('marketplace-address-country-select');
+  if (await withProbeTimeout(countrySelect.isVisible(), false, 500)) {
+    await countrySelect.click();
+    const optionPattern = address.countryName
+      ? new RegExp(escapeRegExp(address.countryName), 'i')
+      : new RegExp(`\\b${escapeRegExp(address.countryCode)}\\b`, 'i');
+    const option = frame.getByRole('option', { name: optionPattern });
+    await option.waitFor({ state: 'visible', timeout: 10_000 });
+    await option.click();
+  } else {
+    const countryInput = section.locator('input[name="countryCode"]');
+    await countryInput.waitFor({ state: 'visible', timeout: 10_000 });
+    await countryInput.fill(address.countryCode);
+  }
+
+  const line1Input = section.locator('input[name="line1"]');
+  await line1Input.fill(address.line1);
+  // Dismiss any OSM address-suggestion popover without selecting an external suggestion.
+  await line1Input.press('Escape').catch(() => undefined);
+  if (address.line2 !== undefined) {
+    await section.locator('input[name="line2"]').fill(address.line2);
+  }
+  await section.locator('input[name="city"]').fill(address.city);
+  await section.locator('input[name="region"]').fill(address.region);
+  await section.locator('input[name="postalCode"]').fill(address.postalCode);
+
+  const saveAddress = section.locator('input[name="saveAddress"]');
+  if ((await withProbeTimeout(saveAddress.count(), 0, 500)) === 1 && (await withProbeTimeout(saveAddress.isChecked(), false, 500))) {
+    await saveAddress.uncheck();
+  }
+}
 
 /** Clicks the cart's checkout control, verifies the summary, selects Bitcoin, and clicks Pay. */
 export async function payFromCart(page: Page, options?: PayFromCartOptions): Promise<string | undefined> {
@@ -446,6 +514,18 @@ export async function payFromCart(page: Page, options?: PayFromCartOptions): Pro
     return copyShopAuthLink(page);
   }
 
+  if (options?.shippingAddress) {
+    await fillCheckoutShippingAddress(page, options.shippingAddress);
+  }
+
+  const deliveryKeyBlocked = checkoutFrame.getByTestId('delivery-key-blocked');
+  if (await withProbeTimeout(deliveryKeyBlocked.isVisible(), false, 500)) {
+    const blockedText = (await withProbeTimeout(deliveryKeyBlocked.innerText({ timeout: PROBE_TIMEOUT_MS }), ''))
+      .replace(/\s+/g, ' ')
+      .trim();
+    throw new Error(`Checkout blocked by seller delivery key: ${blockedText || 'delivery-key-blocked'}`);
+  }
+
   const pay = checkoutFrame.getByTestId('marketplace-checkout-pay');
   await pay.waitFor({ state: 'visible', timeout: 60_000 });
   const ready = Date.now() + 20_000;
@@ -453,6 +533,12 @@ export async function payFromCart(page: Page, options?: PayFromCartOptions): Pro
     if (await withProbeTimeout(connect.isVisible(), false, 500)) {
       await connect.click();
       return copyShopAuthLink(page);
+    }
+    if (await withProbeTimeout(deliveryKeyBlocked.isVisible(), false, 500)) {
+      const blockedText = (await withProbeTimeout(deliveryKeyBlocked.innerText({ timeout: PROBE_TIMEOUT_MS }), ''))
+        .replace(/\s+/g, ' ')
+        .trim();
+      throw new Error(`Checkout blocked by seller delivery key: ${blockedText || 'delivery-key-blocked'}`);
     }
     await page.waitForTimeout(500);
   }
@@ -484,6 +570,52 @@ export async function payFromCart(page: Page, options?: PayFromCartOptions): Pro
   await pay.click();
   checkoutPayClickedAt = Date.now();
   console.log(`buyer purchase: checkout pay clicked at ${new Date(checkoutPayClickedAt).toISOString()}.`);
+
+  if (options?.shippingAddress) {
+    const payingCard = checkoutFrame.getByTestId('marketplace-checkout-paying');
+    const payRefusal = checkoutFrame.getByTestId('marketplace-checkout-pay-refusal');
+    const keyChangeDialog = checkoutFrame.getByTestId('delivery-key-change');
+    type PostPayState = 'paying' | 'blocked' | 'refusal' | 'key-change' | 'settled';
+    const postPay = await Promise.race<PostPayState>([
+      payingCard
+        .waitFor({ state: 'visible', timeout: 8_000 })
+        .then(() => 'paying' as const)
+        .catch(() => new Promise<PostPayState>(() => undefined)),
+      deliveryKeyBlocked
+        .waitFor({ state: 'visible', timeout: 8_000 })
+        .then(() => 'blocked' as const)
+        .catch(() => new Promise<PostPayState>(() => undefined)),
+      payRefusal
+        .waitFor({ state: 'visible', timeout: 8_000 })
+        .then(() => 'refusal' as const)
+        .catch(() => new Promise<PostPayState>(() => undefined)),
+      keyChangeDialog
+        .waitFor({ state: 'visible', timeout: 8_000 })
+        .then(() => 'key-change' as const)
+        .catch(() => new Promise<PostPayState>(() => undefined)),
+      page.waitForTimeout(8_000).then(() => 'settled' as const),
+    ]);
+    if (postPay === 'blocked') {
+      const text = (await withProbeTimeout(deliveryKeyBlocked.innerText({ timeout: PROBE_TIMEOUT_MS }), ''))
+        .replace(/\s+/g, ' ')
+        .trim();
+      throw new Error(`Physical checkout refused due to seller delivery key: ${text || 'delivery-key-blocked'}`);
+    }
+    if (postPay === 'refusal') {
+      const text = (await withProbeTimeout(payRefusal.innerText({ timeout: PROBE_TIMEOUT_MS }), ''))
+        .replace(/\s+/g, ' ')
+        .trim();
+      throw new Error(`Physical checkout refused to start payment: ${text || 'marketplace-checkout-pay-refusal'}`);
+    }
+    if (postPay === 'key-change') {
+      // Only shown when a persistent browser profile previously pinned an older seller delivery key.
+      const acceptNewKey = keyChangeDialog.getByRole('button', { name: /^use the new key$/i });
+      await acceptNewKey.waitFor({ state: 'visible', timeout: 5_000 });
+      await acceptNewKey.click();
+      checkoutPayClickedAt = Date.now();
+      console.log('buyer purchase: accepted rotated seller delivery key and submitted encrypted order.');
+    }
+  }
   return undefined;
 }
 
@@ -596,6 +728,51 @@ const UNPAID_OR_NEGATED_ORDER_STATUS =
 const POSITIVE_ORDER_PAID_STATUS =
   /(?:seller confirmed payment|delivered\s*·\s*ready to download|\bin transit\b|\bstatus:\s*(?:paid|confirmed|completed|delivered)\b|\bcompleted\b)/i;
 
+const STATUS_LABELS_NEGATED_OR_UNPAID =
+  /\b(not\s+(?:yet\s+)?(?:paid|confirmed|completed|delivered|shipped)|awaiting\s+payment|pending\s+payment|unpaid|payment\s+seen|held|cancelled|canceled|expired|failed|under\s+manual\s+review)\b/i;
+
+/**
+ * Evaluates the status badge strip (`[data-testid="marketplace-order-status-labels"]`)
+ * on a scoped order card against the expected fulfilment milestone.
+ * Pure so unit tests can assert fail-closed handling of pending/negated states.
+ */
+export function matchesOrderStatusLabels(labelsText: string, expected: OrderStatusKind): boolean {
+  const clean = labelsText.replace(/\s+/g, ' ').trim();
+  if (!clean || STATUS_LABELS_NEGATED_OR_UNPAID.test(clean)) return false;
+  if (expected === 'paid') {
+    return /(?:seller confirmed payment|confirmed on-chain|payment confirmed|delivered\s*·\s*ready to download|\bpaid\b|\bshipped\b|\bdelivered\b|\bcompleted\b)/i.test(
+      clean,
+    );
+  }
+  if (expected === 'shipped') {
+    return /\bshipped\b/i.test(clean);
+  }
+  return /\b(?:delivered|completed)\b/i.test(clean);
+}
+
+async function selectAllOrdersTab(frame: FrameLocator): Promise<boolean> {
+  const allButton = frame.getByRole('button', { name: /^All\b/i }).first();
+  const allTab = frame.getByRole('tab', { name: /^All\b/i }).first();
+  const target = (await allButton.isVisible().catch(() => false))
+    ? allButton
+    : (await allTab.isVisible().catch(() => false))
+      ? allTab
+      : undefined;
+  if (!target) return false;
+  await target.click().catch(() => undefined);
+  return true;
+}
+
+async function readScopedOrderStatusLabels(card: Locator, title: string): Promise<string | undefined> {
+  const labels = card.locator('[data-testid="marketplace-order-status-labels"]');
+  const count = await labels.count().catch(() => 0);
+  if (count > 1) {
+    throw new Error(`Order card for ${title} matched ${count} status label strips (expected at most 1).`);
+  }
+  if (count !== 1) return undefined;
+  return (await labels.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+}
+
 /** True only when the specific order card for title shows an exact Paid/Confirmed/Completed/Delivered status. */
 export async function orderShowsPaid(
   page: Page,
@@ -609,17 +786,7 @@ export async function orderShowsPaid(
   let selectedAllTab = false;
   while (Date.now() < deadline) {
     if (!selectedAllTab) {
-      const allButton = frame.getByRole('button', { name: /^All\b/i }).first();
-      const allTab = frame.getByRole('tab', { name: /^All\b/i }).first();
-      const target = (await allButton.isVisible().catch(() => false))
-        ? allButton
-        : (await allTab.isVisible().catch(() => false))
-          ? allTab
-          : undefined;
-      if (target) {
-        await target.click().catch(() => undefined);
-        selectedAllTab = true;
-      }
+      selectedAllTab = await selectAllOrdersTab(frame);
     }
     const card = await findOrderCard(frame, title);
     if (card) {
@@ -634,19 +801,255 @@ export async function orderShowsPaid(
           return true;
         }
       } else {
-        const cardText = (await card.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
-        if (
-          cardText.includes(title) &&
-          !UNPAID_OR_NEGATED_ORDER_STATUS.test(cardText) &&
-          POSITIVE_ORDER_PAID_STATUS.test(cardText)
-        ) {
-          return true;
+        const labelsText = await readScopedOrderStatusLabels(card, title);
+        if (labelsText !== undefined) {
+          if (matchesOrderStatusLabels(labelsText, 'paid')) return true;
+        } else {
+          const cardText = (await card.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+          if (
+            cardText.includes(title) &&
+            !UNPAID_OR_NEGATED_ORDER_STATUS.test(cardText) &&
+            POSITIVE_ORDER_PAID_STATUS.test(cardText)
+          ) {
+            return true;
+          }
         }
       }
     }
     await page.waitForTimeout(2_000);
   }
   return false;
+}
+
+/** Waits until the unique scoped order card for title reaches the expected physical fulfilment status. */
+export async function waitForOrderStatus(
+  page: Page,
+  baseUrl: string,
+  title: string,
+  expected: OrderStatusKind,
+  timeoutMs = 90_000,
+): Promise<void> {
+  await openOrdersFromShop(page, baseUrl);
+  const frame = shopFrame(page);
+  const deadline = Date.now() + timeoutMs;
+  let selectedAllTab = false;
+  let lastLabels = '';
+  while (Date.now() < deadline) {
+    if (!selectedAllTab) {
+      selectedAllTab = await selectAllOrdersTab(frame);
+    }
+    const card = await findOrderCard(frame, title);
+    if (card) {
+      const labelsText = await readScopedOrderStatusLabels(card, title);
+      if (labelsText !== undefined) {
+        lastLabels = labelsText;
+        if (matchesOrderStatusLabels(labelsText, expected)) return;
+      }
+    }
+    await page.waitForTimeout(1_500);
+  }
+  const excerpt = await diagnosticShopExcerpt(page, 300);
+  throw new Error(
+    `Order "${title}" did not reach "${expected}" within ${Math.round(timeoutMs / 1000)}s.` +
+      `${lastLabels ? ` Status labels said: ${lastLabels}.` : ''} Page said: ${excerpt}`,
+  );
+}
+
+/**
+ * Seller opens the Packing slip dialog on the scoped order card, confirms the buyer's
+ * delivery address decrypted cleanly on this device, checks each expected line, and closes it.
+ */
+export async function verifySellerPackingSlipAddress(
+  page: Page,
+  baseUrl: string,
+  title: string,
+  expected: ShippingAddressInput,
+): Promise<void> {
+  await openOrdersFromShop(page, baseUrl);
+  const frame = shopFrame(page);
+  await selectAllOrdersTab(frame);
+
+  let card: Locator | undefined;
+  const findDeadline = Date.now() + 30_000;
+  while (Date.now() < findDeadline) {
+    card = await findOrderCard(frame, title);
+    if (card) break;
+    await page.waitForTimeout(500);
+  }
+  if (!card) {
+    const excerpt = await diagnosticShopExcerpt(page, 300);
+    throw new Error(`Seller orders page did not show order card for "${title}". Page said: ${excerpt}`);
+  }
+
+  const slipButton = card.getByRole('button', { name: /^packing slip$/i });
+  await slipButton.waitFor({ state: 'visible', timeout: 30_000 });
+  await slipButton.click();
+
+  const dialog = frame.getByRole('dialog', { name: /^packing slip$/i });
+  await dialog.waitFor({ state: 'visible', timeout: 15_000 });
+  const slip = dialog.locator('[data-packing-slip]');
+  await slip.waitFor({ state: 'visible', timeout: 15_000 });
+
+  const addressBlock = slip.locator('[data-sentry-mask]');
+  const undecryptable = slip.getByText(/this delivery address cannot be opened on this device/i);
+  const unavailable = slip.getByText(/the delivery address is not available for this order/i);
+
+  const decryptDeadline = Date.now() + 30_000;
+  while (Date.now() < decryptDeadline) {
+    if (await withProbeTimeout(undecryptable.isVisible(), false, 500)) {
+      throw new Error(`Seller packing slip for "${title}" could not decrypt the buyer delivery address on this device.`);
+    }
+    if (await withProbeTimeout(unavailable.isVisible(), false, 500)) {
+      throw new Error(`Seller packing slip for "${title}" reported the delivery address is not available.`);
+    }
+    if ((await withProbeTimeout(addressBlock.count(), 0, 500)) === 1 && (await withProbeTimeout(addressBlock.isVisible(), false, 500))) {
+      break;
+    }
+    await page.waitForTimeout(300);
+  }
+
+  const blockCount = await addressBlock.count();
+  if (blockCount !== 1 || !(await addressBlock.isVisible().catch(() => false))) {
+    throw new Error(`Seller packing slip for "${title}" matched ${blockCount} decrypted address blocks (expected 1).`);
+  }
+  const decryptedText = (await addressBlock.innerText()).replace(/\s+/g, ' ').trim();
+  const requiredParts = [expected.name, expected.line1, expected.city, expected.postalCode, expected.countryCode];
+  const missing = requiredParts.filter((part) => !decryptedText.includes(part));
+  if (missing.length > 0) {
+    throw new Error(
+      `Seller packing slip for "${title}" did not match the submitted delivery address (${missing.length} expected field(s) missing).`,
+    );
+  }
+
+  const closeButton = dialog.getByRole('button', { name: /^close$/i });
+  await closeButton.click();
+  await dialog.waitFor({ state: 'hidden', timeout: 10_000 });
+}
+
+/**
+ * Seller clicks "Mark shipped" on the scoped order card, selects the carrier and enters
+ * a tracking reference, confirms once, fails fast on order-action-unsent, and waits for
+ * the card status to transition to "Shipped".
+ */
+export async function markOrderShipped(
+  page: Page,
+  baseUrl: string,
+  title: string,
+  shipment: ShipmentInput,
+): Promise<void> {
+  await openOrdersFromShop(page, baseUrl);
+  const frame = shopFrame(page);
+  await selectAllOrdersTab(frame);
+
+  let card: Locator | undefined;
+  const findDeadline = Date.now() + 30_000;
+  while (Date.now() < findDeadline) {
+    card = await findOrderCard(frame, title);
+    if (card) break;
+    await page.waitForTimeout(500);
+  }
+  if (!card) {
+    const excerpt = await diagnosticShopExcerpt(page, 300);
+    throw new Error(`Seller orders page did not show order card for "${title}". Page said: ${excerpt}`);
+  }
+
+  const markShippedButton = card.getByRole('button', { name: /^mark shipped$/i });
+  await markShippedButton.waitFor({ state: 'visible', timeout: 30_000 });
+  if (await markShippedButton.isDisabled()) {
+    throw new Error(`"Mark shipped" button for "${title}" is disabled.`);
+  }
+  await markShippedButton.click();
+
+  const dialog = frame.getByRole('dialog', { name: /^mark as shipped$/i });
+  await dialog.waitFor({ state: 'visible', timeout: 15_000 });
+
+  await dialog.locator('#ship-carrier-select').click();
+  const carrierOption = frame.getByRole('option', {
+    name: new RegExp(`^${escapeRegExp(shipment.carrier)}$`, 'i'),
+  });
+  await carrierOption.waitFor({ state: 'visible', timeout: 10_000 });
+  await carrierOption.click();
+
+  await dialog.locator('input[name="trackingNumber"]').fill(shipment.trackingNumber);
+  await dialog.getByRole('button', { name: /^confirm$/i }).click();
+
+  const unsentError = dialog.getByTestId('order-action-unsent');
+  type ShipOutcome = 'closed' | 'unsent' | 'timeout';
+  const shipOutcome = await Promise.race<ShipOutcome>([
+    dialog
+      .waitFor({ state: 'hidden', timeout: 60_000 })
+      .then(() => 'closed' as const)
+      .catch(() => new Promise<ShipOutcome>(() => undefined)),
+    unsentError
+      .waitFor({ state: 'visible', timeout: 60_000 })
+      .then(() => 'unsent' as const)
+      .catch(() => new Promise<ShipOutcome>(() => undefined)),
+    page.waitForTimeout(60_000).then(() => 'timeout' as const),
+  ]);
+  if (shipOutcome === 'unsent') {
+    const reason = (await withProbeTimeout(unsentError.innerText({ timeout: PROBE_TIMEOUT_MS }), ''))
+      .replace(/\s+/g, ' ')
+      .trim();
+    throw new Error(`Seller Mark shipped failed for "${title}": ${reason || 'order-action-unsent'}`);
+  }
+  if (shipOutcome === 'timeout') {
+    const excerpt = await diagnosticShopExcerpt(page, 300);
+    throw new Error(`Mark shipped dialog did not close within 60s for "${title}". Page said: ${excerpt}`);
+  }
+
+  await waitForOrderStatus(page, baseUrl, title, 'shipped', 60_000);
+  const refreshedCard = await findOrderCard(frame, title);
+  if (refreshedCard && (await withProbeTimeout(refreshedCard.getByRole('button', { name: /^mark shipped$/i }).isVisible(), false, 1_000))) {
+    throw new Error(`Order "${title}" still showed "Mark shipped" after transitioning to Shipped.`);
+  }
+}
+
+/**
+ * Buyer waits for the scoped order card to show Shipped + tracking link, verifies the
+ * carrier and tracking number, clicks "Confirm delivery" once, and waits for Delivered/Completed.
+ */
+export async function confirmPhysicalOrderDelivery(
+  page: Page,
+  baseUrl: string,
+  title: string,
+  shipment: ShipmentInput,
+  timeoutMs = 90_000,
+): Promise<void> {
+  await waitForOrderStatus(page, baseUrl, title, 'shipped', timeoutMs);
+  const frame = shopFrame(page);
+  const card = await findOrderCard(frame, title);
+  if (!card) {
+    throw new Error(`Buyer order card for "${title}" disappeared after reaching Shipped.`);
+  }
+
+  const trackLink = card.getByRole('link', { name: /^track package$/i });
+  await trackLink.waitFor({ state: 'visible', timeout: 30_000 });
+  const trackCount = await trackLink.count();
+  if (trackCount !== 1) {
+    throw new Error(`Buyer order card for "${title}" matched ${trackCount} "Track package" links (expected 1).`);
+  }
+  const href = (await trackLink.getAttribute('href')) ?? '';
+  if (!href.includes(encodeURIComponent(shipment.trackingNumber)) && !href.includes(shipment.trackingNumber)) {
+    throw new Error(
+      `Buyer "Track package" href for "${title}" did not include tracking reference "${shipment.trackingNumber}" (got "${href}").`,
+    );
+  }
+  const cardText = (await card.innerText()).replace(/\s+/g, ' ').trim();
+  if (!cardText.includes(shipment.carrier) || !cardText.includes(shipment.trackingNumber)) {
+    throw new Error(
+      `Buyer order card for "${title}" did not display carrier "${shipment.carrier}" and tracking "${shipment.trackingNumber}".`,
+    );
+  }
+
+  const confirmButton = card.getByRole('button', { name: /^confirm delivery$/i });
+  await confirmButton.waitFor({ state: 'visible', timeout: 30_000 });
+  await confirmButton.click();
+
+  await waitForOrderStatus(page, baseUrl, title, 'delivered', 60_000);
+  const refreshedCard = await findOrderCard(frame, title);
+  if (refreshedCard && (await withProbeTimeout(refreshedCard.getByRole('button', { name: /^confirm delivery$/i }).isVisible(), false, 1_000))) {
+    throw new Error(`Buyer order "${title}" still showed "Confirm delivery" after reaching Delivered/Completed.`);
+  }
 }
 
 export async function ordersExcerpt(page: Page): Promise<string> {
