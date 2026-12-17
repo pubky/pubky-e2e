@@ -77,6 +77,7 @@ export type PaykitObservations = {
 
 export type PaykitLatencyReport = {
   runId: string;
+  spec?: string;
   commit: string;
   bitkitApkTag: string;
   orderPlacedAt: string;
@@ -90,7 +91,15 @@ export type PaykitLatencyReport = {
 };
 
 let currentReport: PaykitLatencyReport | undefined;
+let currentSpecName: string | undefined;
 let pendingAddToCart: AddToCartObservation | undefined;
+
+/** Clears per-spec Paykit latency state so consecutive specs in one WDIO run stay isolated. */
+export function resetPaykitLatency(spec?: string): void {
+  currentReport = undefined;
+  pendingAddToCart = undefined;
+  currentSpecName = spec;
+}
 
 export function noteAddToCartObservation(obs: AddToCartObservation): void {
   pendingAddToCart = obs;
@@ -103,6 +112,7 @@ export function startPaykitLatency(orderPlacedAtMs: number): void {
   const startedIso = new Date(orderPlacedAtMs).toISOString();
   currentReport = {
     runId: process.env.GITHUB_RUN_ID?.trim() || RUN_ID,
+    ...(currentSpecName ? { spec: currentSpecName } : {}),
     commit: process.env.GITHUB_SHA?.trim() || '',
     bitkitApkTag: process.env.BITKIT_APK_TAG?.trim() || process.env.BITKIT_APK_VERSION?.trim() || '',
     orderPlacedAt: startedIso,
@@ -252,8 +262,9 @@ function fmtSec(ms: number | undefined): string {
 
 export function formatPaykitLatencyMarkdown(report: PaykitLatencyReport): string {
   refreshDerivedIntervals(report);
+  const heading = report.spec ? `## Paykit payment latency (${report.spec})` : '## Paykit payment latency';
   const lines: string[] = [
-    '## Paykit payment latency',
+    heading,
     '',
     `- Run: \`${report.runId}\` | Commit: \`${report.commit ? report.commit.slice(0, 7) : 'local'}\` | Bitkit APK: \`${report.bitkitApkTag || 'unknown'}\` | Path: \`${report.path}\` | Outcome: \`${report.outcome}\``,
     '',
@@ -391,6 +402,5 @@ export function writePaykitLatencyReport(
 }
 
 export function resetPaykitLatencyForTest(): void {
-  currentReport = undefined;
-  pendingAddToCart = undefined;
+  resetPaykitLatency();
 }

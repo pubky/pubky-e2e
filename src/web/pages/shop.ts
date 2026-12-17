@@ -197,6 +197,183 @@ export async function enableShopReceiving(page: Page): Promise<'already' | 'need
  */
 export const LISTING_PRICE_SATS = '1500';
 
+/** Flat shipping fee in whole satoshis for physical listing tests (1500 + 250 = 1750 sats total). */
+export const PHYSICAL_SHIPPING_SATS = '250';
+
+export type ListingImageInput =
+  | { path: string }
+  | { name: string; mimeType: string; buffer: Buffer };
+
+export type PhysicalShippingConfig = {
+  label: string;
+  priceSats: string;
+  minDays: string;
+  maxDays: string;
+  weightGrams: string;
+  lengthCm: string;
+  widthCm: string;
+  heightCm: string;
+};
+
+export type PublishListingOptions = {
+  description?: string;
+  image?: ListingImageInput;
+  priceSats?: string;
+  countryCode?: string;
+  quantity?: string;
+  delivery?: 'digital' | { kind: 'physical'; shipping: PhysicalShippingConfig };
+};
+
+export type DeliveryKeyCardSignals = {
+  loadFailed: boolean;
+  hasFingerprint: boolean;
+  canCreate: boolean;
+  canPublish: boolean;
+  canRotate: boolean;
+  publishedElsewhere: boolean;
+};
+
+export type DeliveryKeyCardState =
+  | 'load-failed'
+  | 'already-configured'
+  | 'needs-publish'
+  | 'needs-create-first-time'
+  | 'needs-create-replace-remote'
+  | 'unknown';
+
+export type DeliveryKeyOutcome =
+  | 'already-configured'
+  | 'published-existing-local'
+  | 'created'
+  | 'replaced-for-device';
+
+/**
+ * Classifies the Seller Shipping Settings "Delivery privacy" card from its visible
+ * unique controls. Pure so unit tests can lock down every first-time and idempotent branch.
+ */
+export function classifyDeliveryKeyCardState(signals: DeliveryKeyCardSignals): DeliveryKeyCardState {
+  if (signals.loadFailed) return 'load-failed';
+  if (signals.hasFingerprint && signals.canRotate && !signals.canPublish) return 'already-configured';
+  if (signals.hasFingerprint && signals.canPublish) return 'needs-publish';
+  if (signals.canCreate && signals.publishedElsewhere) return 'needs-create-replace-remote';
+  if (signals.canCreate) return 'needs-create-first-time';
+  return 'unknown';
+}
+
+/**
+ * Ensures the seller has a published delivery encryption key held on THIS browser device
+ * so buyers can encrypt shipping addresses and the seller can decrypt the packing slip.
+ *
+ * Idempotent: handles first-time creation, local-unpublished keys, keys published from
+ * another device/browser context, and already-configured keys without logging any key
+ * material or fingerprint.
+ */
+export async function ensureSellerDeliveryKey(page: Page, baseUrl: string): Promise<DeliveryKeyOutcome> {
+  const frame = await openShopPath(page, baseUrl, '/shop/marketplace/settings/shipping');
+  const heading = frame.getByRole('heading', { level: 2, name: /^delivery privacy$/i });
+  await heading.waitFor({ state: 'visible', timeout: 60_000 });
+
+  const loadError = frame.getByText(/could not read your delivery key status/i);
+  const fingerprint = frame.getByTestId('delivery-key-fingerprint');
+  const createButton = frame.getByRole('button', { name: /^create delivery key$/i });
+  const publishButton = frame.getByRole('button', { name: /^publish key$/i });
+  const rotateButton = frame.getByRole('button', { name: /^rotate key$/i });
+  const remoteNotice = frame.getByText(
+    /a delivery key is published for your pubky, but this device does not hold it/i,
+  );
+
+  // DeliveryPrivacyCard disables the primary button while status === null; wait until
+  // either an explicit load error appears or a button becomes enabled so we never read
+  // the initial loading skeleton as first-time state.
+  const settleDeadline = Date.now() + 60_000;
+  let state: DeliveryKeyCardState = 'unknown';
+  while (Date.now() < settleDeadline) {
+    const loadFailed = await withProbeTimeout(loadError.isVisible(), false, 500);
+    const hasFingerprint = await withProbeTimeout(fingerprint.isVisible(), false, 500);
+    const canCreate =
+      (await withProbeTimeout(createButton.isVisible(), false, 500)) &&
+      (await withProbeTimeout(createButton.isEnabled(), false, 500));
+    const canPublish =
+      (await withProbeTimeout(publishButton.isVisible(), false, 500)) &&
+      (await withProbeTimeout(publishButton.isEnabled(), false, 500));
+    const canRotate =
+      (await withProbeTimeout(rotateButton.isVisible(), false, 500)) &&
+      (await withProbeTimeout(rotateButton.isEnabled(), false, 500));
+    const publishedElsewhere = await withProbeTimeout(remoteNotice.isVisible(), false, 500);
+
+    state = classifyDeliveryKeyCardState({
+      loadFailed,
+      hasFingerprint,
+      canCreate,
+      canPublish,
+      canRotate,
+      publishedElsewhere,
+    });
+    if (state !== 'unknown') break;
+    await page.waitForTimeout(300);
+  }
+
+  if (state === 'load-failed') {
+    throw new Error('Seller delivery key status failed to load on /shop/marketplace/settings/shipping.');
+  }
+  if (state === 'unknown') {
+    const excerpt = await diagnosticShopExcerpt(page, 240);
+    throw new Error(`Delivery privacy card did not settle on /shop/marketplace/settings/shipping. Visible text: ${excerpt}`);
+  }
+  if (state === 'already-configured') {
+    console.log('Seller delivery key is already configured and published on this device.');
+    return 'already-configured';
+  }
+
+  const waitUntilPublished = async (actionLabel: string): Promise<void> => {
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      if (await withProbeTimeout(loadError.isVisible(), false, 500)) {
+        throw new Error(`Seller delivery key status failed while ${actionLabel}.`);
+      }
+      const hasFp = await withProbeTimeout(fingerprint.isVisible(), false, 500);
+      const hasRotate =
+        (await withProbeTimeout(rotateButton.isVisible(), false, 500)) &&
+        (await withProbeTimeout(rotateButton.isEnabled(), false, 500));
+      const publishStillVisible = await withProbeTimeout(publishButton.isVisible(), false, 500);
+      if (hasFp && hasRotate && !publishStillVisible) return;
+      await page.waitForTimeout(400);
+    }
+    throw new Error(`Seller delivery key did not finish publishing within 60s while ${actionLabel}.`);
+  };
+
+  if (state === 'needs-publish') {
+    await publishButton.click();
+    await waitUntilPublished('publishing existing local delivery key');
+    console.log('Seller delivery key existed locally and has now been published.');
+    return 'published-existing-local';
+  }
+
+  // First-time key creation OR creating a local key when an older key was published on another device.
+  await createButton.click();
+  const dialog = frame.getByRole('dialog');
+  await dialog.waitFor({ state: 'visible', timeout: 15_000 });
+  const dialogTitle = dialog.getByTestId('dialog-title');
+  await dialogTitle.waitFor({ state: 'visible', timeout: 10_000 });
+  const dialogHeading = (await dialogTitle.innerText()).replace(/\s+/g, ' ').trim();
+  if (!/^create your delivery key\?$/i.test(dialogHeading)) {
+    throw new Error(`Unexpected delivery key confirmation dialog title: "${dialogHeading}".`);
+  }
+  const confirmCreate = dialog.getByRole('button', { name: /^create key$/i });
+  await confirmCreate.waitFor({ state: 'visible', timeout: 10_000 });
+  await confirmCreate.click();
+  await dialog.waitFor({ state: 'hidden', timeout: 60_000 });
+  await waitUntilPublished(
+    state === 'needs-create-replace-remote' ? 'creating delivery key for this device' : 'creating first delivery key',
+  );
+  if (state === 'needs-create-replace-remote') {
+    console.log('Seller delivery key was published on another device; created and published a key for this device.');
+    return 'replaced-for-device';
+  }
+  console.log('Seller delivery key created and published on this device.');
+  return 'created';
+}
+
 async function chooseOption(frame: FrameLocator, trigger: string, option: RegExp | 'first'): Promise<void> {
   await frame.locator(trigger).click();
   const choice = option === 'first' ? frame.getByRole('option').first() : frame.getByRole('option', { name: option });
@@ -224,8 +401,57 @@ async function chooseDigitalDelivery(frame: FrameLocator): Promise<void> {
   }
 }
 
+async function choosePhysicalShipping(frame: FrameLocator, shipping: PhysicalShippingConfig): Promise<void> {
+  const ship = frame.locator('#listing-delivery-ship');
+  const digital = frame.locator('#listing-delivery-digital');
+  const pickup = frame.locator('#listing-delivery-pickup');
+  await ship.waitFor({ state: 'attached', timeout: 30_000 });
+  if (!(await ship.isChecked())) {
+    if (!(await ship.isEnabled())) {
+      throw new Error('Shipping delivery option (#listing-delivery-ship) is disabled.');
+    }
+    await ship.check();
+  }
+  if ((await digital.count().catch(() => 0)) > 0 && (await digital.isChecked().catch(() => false))) {
+    await digital.uncheck();
+  }
+  if ((await pickup.count().catch(() => 0)) > 0 && (await pickup.isChecked().catch(() => false))) {
+    await pickup.uncheck();
+  }
+
+  const freeShipping = frame.locator('#listing-free-shipping');
+  await freeShipping.waitFor({ state: 'attached', timeout: 15_000 });
+  if (await freeShipping.isChecked()) {
+    await freeShipping.uncheck();
+  }
+
+  await frame.locator('input[name="shippingLabel"]').fill(shipping.label);
+  const priceInput = frame.locator('input[name="shippingPrice"]');
+  await priceInput.waitFor({ state: 'visible', timeout: 10_000 });
+  await priceInput.fill(shipping.priceSats);
+  await frame.locator('input[name="shippingMinDays"]').fill(shipping.minDays);
+  await frame.locator('input[name="shippingMaxDays"]').fill(shipping.maxDays);
+
+  // Switch package units to metric (cm / g) explicitly so package dimensions are deterministic
+  // regardless of browser locale.
+  const unitsToggle = frame.locator('[data-cy="marketplace-package-units-toggle"]');
+  if (await unitsToggle.isVisible().catch(() => false)) {
+    const metricButton = unitsToggle.getByRole('button', { name: /^cm \/ g$/i });
+    if ((await metricButton.getAttribute('aria-pressed')) !== 'true') {
+      await metricButton.click();
+    }
+  }
+
+  await frame.locator('input[name="packageWeight"]').fill(shipping.weightGrams);
+  await frame.locator('input[name="packageLength"]').fill(shipping.lengthCm);
+  await frame.locator('input[name="packageWidth"]').fill(shipping.widthCm);
+  await frame.locator('input[name="packageHeight"]').fill(shipping.heightCm);
+}
+
 /** The sell page's own block, which lags the settings pill while Paykit is still publishing. */
-export async function listingPublishBlock(page: Page): Promise<'no-method' | 'paykit-unreachable' | undefined> {
+export async function listingPublishBlock(
+  page: Page,
+): Promise<'no-method' | 'paykit-unreachable' | 'no-delivery-key' | 'delivery-key-unverified' | undefined> {
   const frame = shopFrame(page);
   const outage = frame.getByText(/paykit is temporarily unreachable/i);
   const blocked = frame.getByText(
@@ -233,26 +459,49 @@ export async function listingPublishBlock(page: Page): Promise<'no-method' | 'pa
   );
   if (await outage.isVisible().catch(() => false)) return 'paykit-unreachable';
   if (await blocked.isVisible().catch(() => false)) return 'no-method';
+  const guard = frame.locator('#listing-publish-guard');
+  if (await guard.isVisible().catch(() => false)) {
+    const guardText = (await guard.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+    if (/set up a delivery key/i.test(guardText)) return 'no-delivery-key';
+    if (/could not check your delivery key/i.test(guardText)) return 'delivery-key-unverified';
+  }
   return undefined;
 }
 
-export async function publishListing(page: Page, title: string): Promise<void> {
+export async function publishListing(page: Page, title: string, options?: PublishListingOptions): Promise<void> {
   const frame = shopFrame(page);
+  const description = options?.description ?? 'Regtest listing created by pubky-e2e.';
+  const priceSats = options?.priceSats ?? LISTING_PRICE_SATS;
+  const countryCode = options?.countryCode ?? 'CH';
+  const quantity = options?.quantity ?? '1';
+  const delivery = options?.delivery ?? 'digital';
+
   await frame.locator('input[name="title"]').fill(title);
-  await frame.locator('textarea[name="description"]').fill('Regtest listing created by pubky-e2e.');
-  await frame.locator('input[type="file"]').first().setInputFiles({
-    name: 'e2e.png',
-    mimeType: 'image/png',
-    buffer: ONE_PIXEL_PNG,
-  });
+  await frame.locator('textarea[name="description"]').fill(description);
+  const fileInput = frame.locator('input[type="file"]').first();
+  const imageOption = options?.image;
+  if (imageOption && 'path' in imageOption) {
+    await fileInput.setInputFiles(imageOption.path);
+  } else {
+    const image = imageOption ?? {
+      name: 'e2e.png',
+      mimeType: 'image/png',
+      buffer: ONE_PIXEL_PNG,
+    };
+    await fileInput.setInputFiles(image);
+  }
   await chooseOption(frame, '#marketplace-category-level-0', 'first');
-  await frame.locator('#countryCode').fill('CH');
+  await frame.locator('#countryCode').fill(countryCode);
   await chooseOption(frame, '#currency', /bitcoin/i);
-  await frame.locator('#price').fill(LISTING_PRICE_SATS);
-  await chooseDigitalDelivery(frame);
-  const quantity = frame.locator('[id="variants.0.quantity"]');
-  await quantity.waitFor({ state: 'visible', timeout: 15_000 });
-  await quantity.fill('1');
+  await frame.locator('#price').fill(priceSats);
+  if (delivery === 'digital') {
+    await chooseDigitalDelivery(frame);
+  } else {
+    await choosePhysicalShipping(frame, delivery.shipping);
+  }
+  const quantityInput = frame.locator('[id="variants.0.quantity"]');
+  await quantityInput.waitFor({ state: 'visible', timeout: 15_000 });
+  await quantityInput.fill(quantity);
 
   const publish = frame.getByRole('button', { name: /publish listing/i });
   const deadline = Date.now() + 20_000;

@@ -6,7 +6,7 @@ import {
   webShowsSignedIn,
 } from '../device/bitkit-auth';
 import { clearBitkitLogcat, savePaymentWindowLogcat } from '../device/bitkit-log';
-import { requireSellerEnv, type SignupEnv } from '../lib/env';
+import { requireSellerEnv, shortPubky, type SignupEnv } from '../lib/env';
 import { paymentStepTimeoutMs } from '../lib/payment-timing';
 import { keepAppiumAlive } from '../lib/session';
 import { notePaymentMilestone, runStep } from '../lib/videos';
@@ -20,6 +20,7 @@ import {
   bitcoinReceivingStatus,
   copyShopAuthLink,
   enableShopReceiving,
+  ensureSellerDeliveryKey,
   isBitcoinConnected,
   LISTING_PRICE_SATS,
   listingPublishBlock,
@@ -27,6 +28,8 @@ import {
   publishListing,
   saveDigitalDeliveryText,
   shopFrame,
+  type ListingImageInput,
+  type PhysicalShippingConfig,
 } from '../web/pages/shop';
 import { copySignInGrant, openSignIn } from '../web/pages/signin';
 
@@ -35,6 +38,25 @@ export type PublishedListing = {
   listingPath: string;
   sellerPubky: string;
 };
+
+export type SellerListingSpec =
+  | {
+      kind: 'digital';
+      title: string;
+      deliveryText: string;
+      description?: string;
+      priceSats?: string;
+    }
+  | {
+      kind: 'physical';
+      title: string;
+      description: string;
+      image: ListingImageInput;
+      shipping: PhysicalShippingConfig;
+      priceSats?: string;
+      countryCode?: string;
+      quantity?: string;
+    };
 
 /** Publish lands on the edit page for digital delivery. Guests read the public listing. */
 export function publicListingUrl(pageUrl: string): string {
@@ -117,7 +139,9 @@ export async function signInPubkyWithBitkit(
         ? options.expectedPubky
         : `pubky${options.expectedPubky}`;
       if (webPubky !== normalisedExpected) {
-        throw new Error(`Signed-in web pubky ${webPubky} does not match expected ${normalisedExpected}.`);
+        throw new Error(
+          `Signed-in web pubky ${shortPubky(webPubky)} does not match expected ${shortPubky(normalisedExpected)}.`,
+        );
       }
     }
     return webPubky;
@@ -187,16 +211,15 @@ async function waitForPaymentMethod(web: StagingBrowser, logPrefix: string): Pro
   throw new Error(`Sell page did not become ready (${lastBlock ?? 'title input not visible'}).`);
 }
 
-export async function signInSellerAndPublish(
+export async function signInSellerAndPublishListing(
   web: StagingBrowser,
-  title: string,
+  spec: SellerListingSpec,
   logPrefix: string,
-  deliveryText: string,
   expectedSellerPubky?: string,
 ): Promise<PublishedListing> {
   const env = requireSellerEnv();
   const webSellerPubky = await runStep(`${logPrefix}: sign in`, () =>
-    signInPubkyWithBitkit(web.page, title, logPrefix, { allowSignup: false, expectedPubky: expectedSellerPubky }),
+    signInPubkyWithBitkit(web.page, spec.title, logPrefix, { allowSignup: false, expectedPubky: expectedSellerPubky }),
   );
 
   let stopKeepAlive: (() => void) | undefined;
@@ -209,7 +232,7 @@ export async function signInSellerAndPublish(
       if (isBitcoinConnected(initial)) return 'already connected';
       return connectReceiving(
         web,
-        title,
+        spec.title,
         logPrefix,
         () => {
           stopKeepAlive?.();
@@ -221,6 +244,14 @@ export async function signInSellerAndPublish(
       );
     }, (note) => note);
 
+    if (spec.kind === 'physical') {
+      await runStep(
+        `${logPrefix}: delivery key`,
+        () => ensureSellerDeliveryKey(web.page, env.pubkyAppBaseUrl),
+        (outcome) => outcome,
+      );
+    }
+
     if (sellerPaymentConfig.count() === 0) {
       await logSellerPaymentConfigDiagnostic(web.page, webSellerPubky, logPrefix);
     }
@@ -228,12 +259,31 @@ export async function signInSellerAndPublish(
     await runStep(`${logPrefix}: payment method wait`, () => waitForPaymentMethod(web, logPrefix), (note) => note);
 
     const listing = await runStep(`${logPrefix}: publish listing`, async () => {
-      await publishListing(web.page, title);
-      await web.page.waitForURL((url) => url.pathname.includes('/marketplace/listing/'), { timeout: 120_000 });
-      if (!web.page.url().includes('/edit')) {
-        throw new Error(`Expected publish to land on the /edit page for digital delivery, landed on ${web.page.url()}.`);
+      if (spec.kind === 'digital') {
+        await publishListing(web.page, spec.title, {
+          ...(spec.description ? { description: spec.description } : {}),
+          ...(spec.priceSats ? { priceSats: spec.priceSats } : {}),
+          delivery: 'digital',
+        });
+        await web.page.waitForURL((url) => url.pathname.includes('/marketplace/listing/'), { timeout: 120_000 });
+        if (!web.page.url().includes('/edit')) {
+          throw new Error(`Expected publish to land on the /edit page for digital delivery, landed on ${web.page.url()}.`);
+        }
+        await saveDigitalDeliveryText(web.page, spec.deliveryText);
+      } else {
+        await publishListing(web.page, spec.title, {
+          description: spec.description,
+          image: spec.image,
+          ...(spec.priceSats ? { priceSats: spec.priceSats } : {}),
+          ...(spec.countryCode ? { countryCode: spec.countryCode } : {}),
+          ...(spec.quantity ? { quantity: spec.quantity } : {}),
+          delivery: { kind: 'physical', shipping: spec.shipping },
+        });
+        await web.page.waitForURL(
+          (url) => url.pathname.includes('/marketplace/listing/') && !url.pathname.endsWith('/edit'),
+          { timeout: 120_000 },
+        );
       }
-      await saveDigitalDeliveryText(web.page, deliveryText);
       const listingUrl = publicListingUrl(web.page.url());
       const publishedUrl = new URL(listingUrl);
       const parts = publishedUrl.pathname.split('/').filter(Boolean);
@@ -242,12 +292,20 @@ export async function signInSellerAndPublish(
         throw new Error(`Published listing URL did not contain a valid 52-char seller pubky: ${publishedUrl.pathname}`);
       }
       if (`pubky${sellerPubky}` !== webSellerPubky) {
-        throw new Error(`Published listing seller pubky pubky${sellerPubky} does not match signed-in seller ${webSellerPubky}.`);
+        throw new Error(
+          `Published listing seller pubky ${shortPubky(sellerPubky)} does not match signed-in seller ${shortPubky(webSellerPubky)}.`,
+        );
       }
       return { listingUrl, listingPath: publishedUrl.pathname, sellerPubky };
     }, (published) => published.listingPath);
 
-    await runStep(`${logPrefix}: verify public`, () => assertPublicListing(web, listing.listingUrl, title));
+    await runStep(`${logPrefix}: verify public`, () =>
+      assertPublicListing(web, listing.listingUrl, spec.title, {
+        kind: spec.kind,
+        ...(spec.priceSats ? { priceSats: spec.priceSats } : {}),
+        ...(spec.kind === 'physical' ? { shippingSats: spec.shipping.priceSats } : {}),
+      }),
+    );
     return listing;
   } finally {
     sellerPaymentConfig.stop();
@@ -255,7 +313,35 @@ export async function signInSellerAndPublish(
   }
 }
 
-export async function assertPublicListing(web: StagingBrowser, listingUrl: string, title: string): Promise<void> {
+export async function signInSellerAndPublish(
+  web: StagingBrowser,
+  title: string,
+  logPrefix: string,
+  deliveryText: string,
+  expectedSellerPubky?: string,
+): Promise<PublishedListing> {
+  return signInSellerAndPublishListing(
+    web,
+    { kind: 'digital', title, deliveryText },
+    logPrefix,
+    expectedSellerPubky,
+  );
+}
+
+export type PublicListingAssertionOptions = {
+  kind?: 'digital' | 'physical';
+  priceSats?: string;
+  shippingSats?: string;
+};
+
+export async function assertPublicListing(
+  web: StagingBrowser,
+  listingUrl: string,
+  title: string,
+  options?: PublicListingAssertionOptions,
+): Promise<void> {
+  const kind = options?.kind ?? 'digital';
+  const expectedPriceSats = options?.priceSats ?? LISTING_PRICE_SATS;
   let guest: BrowserContext | undefined;
   try {
     guest = await web.browser.newContext({
@@ -291,7 +377,7 @@ export async function assertPublicListing(web: StagingBrowser, listingUrl: strin
     // Request data-testid="marketplace-listing-price" on pubky-marketplace MarketplaceListing.tsx:490.
     // Fallback is scoped to the <h1> title's immediate detail header wrapper (MarketplaceListing.tsx:444-529)
     // so related listings in MarketplaceSimilarItems (line 880) with the same price cannot match.
-    const formattedSats = LISTING_PRICE_SATS.replace(/(\d)(?=(\d{3})+$)/g, '$1[,\\s\\u00a0\\u202f]?');
+    const formattedSats = expectedPriceSats.replace(/(\d)(?=(\d{3})+$)/g, '$1[,\\s\\u00a0\\u202f]?');
     const pricePattern = new RegExp(`^\\s*₿?\\s*${formattedSats}(\\s*sats?)?\\s*$`, 'i');
     const detailHeader = heading.locator('xpath=..');
     const priceElement = frame
@@ -303,18 +389,37 @@ export async function assertPublicListing(web: StagingBrowser, listingUrl: strin
       const count = await priceElement.count().catch(() => 0);
       const excerpt = await diagnosticShopExcerpt(page, 240);
       throw new Error(
-        `Public listing ${pathname} matched ${count} price elements for "${LISTING_PRICE_SATS} sats" (expected exactly 1). Page said: ${excerpt || 'nothing'}`,
+        `Public listing ${pathname} matched ${count} price elements for "${expectedPriceSats} sats" (expected exactly 1). Page said: ${excerpt || 'nothing'}`,
         { cause: error },
       );
     }
     const priceCount = await priceElement.count();
     if (priceCount !== 1) {
       throw new Error(
-        `Public listing ${pathname} matched ${priceCount} price elements for "${LISTING_PRICE_SATS} sats" (expected exactly 1).`,
+        `Public listing ${pathname} matched ${priceCount} price elements for "${expectedPriceSats} sats" (expected exactly 1).`,
       );
     }
     const digitalBadge = frame.getByTestId('marketplace-listing-digital-badge');
-    await digitalBadge.waitFor({ state: 'visible', timeout: 15_000 });
+    if (kind === 'digital') {
+      await digitalBadge.waitFor({ state: 'visible', timeout: 15_000 });
+    } else {
+      const digitalBadgeCount = await digitalBadge.count().catch(() => 0);
+      if (digitalBadgeCount !== 0) {
+        throw new Error(`Physical listing ${pathname} unexpectedly displayed the digital delivery badge.`);
+      }
+      if (options?.shippingSats) {
+        const formattedShipping = options.shippingSats.replace(/(\d)(?=(\d{3})+$)/g, '$1[,\\s\\u00a0\\u202f]?');
+        const shippingPattern = new RegExp(`shipping.*${formattedShipping}`, 'i');
+        const shippingLine = detailHeader.locator('[data-slot="badge"], p').filter({ hasText: shippingPattern });
+        await shippingLine.waitFor({ state: 'visible', timeout: 15_000 });
+        const shippingCount = await shippingLine.count();
+        if (shippingCount !== 1) {
+          throw new Error(
+            `Physical listing ${pathname} matched ${shippingCount} shipping price lines for ${options.shippingSats} sats (expected exactly 1).`,
+          );
+        }
+      }
+    }
     const buy = frame.getByRole('button', { name: /^buy$/i });
     await buy.waitFor({ state: 'visible', timeout: 30_000 });
     if (await buy.isDisabled()) {

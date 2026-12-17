@@ -20,6 +20,7 @@ export const config: WebdriverIO.Config = {
   specs: [[
     './test/specs/signup-sms-bitkit.e2e.ts',
     './test/specs/marketplace-sell-buy-bitkit.e2e.ts',
+    './test/specs/marketplace-physical-bitkit.e2e.ts',
   ].filter((spec) => fs.existsSync(path.join(__dirname, spec)))],
   exclude: [],
   maxInstances: 1,

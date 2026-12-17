@@ -125,6 +125,13 @@ function derivedSecretEntries(): Array<{ value: string; label: string }> {
   return entries;
 }
 
+/** Truncates a pubky (with or without the "pubky" prefix) to an 8-character prefix for safe logging. */
+export function shortPubky(pubky: string): string {
+  const bare = pubky.trim().replace(/^pubky/i, '');
+  if (!bare) return 'unknown';
+  return bare.length <= 8 ? bare : `${bare.slice(0, 8)}…`;
+}
+
 export function redact(text: string): string {
   let redacted = text;
   for (const name of REDACTABLE_NAMES) {
@@ -138,7 +145,9 @@ export function redact(text: string): string {
   return redacted
     .replace(/pubkyauth:\/\/\S+/gi, '[REDACTED:pubkyauth]')
     .replace(/\b(Bearer|Basic)\s+\S+/gi, '$1 [REDACTED]')
-    .replace(/(PrivateKey|PresharedKey)\s*=\s*\S+/gi, '$1 = [REDACTED]');
+    .replace(/(PrivateKey|PresharedKey)\s*=\s*\S+/gi, '$1 = [REDACTED]')
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[REDACTED:PRIVATE_KEY]')
+    .replace(/("(?:wrappedPrivateKey|privateKey|delivery_address_envelope|deliveryAddressEnvelope)"\s*:\s*)"[^"]*"/gi, '$1"[REDACTED]"');
 }
 
 /** Redacts secrets and masks seed-word text attributes on Word-0..Word-23 nodes in UiAutomator XML. */
