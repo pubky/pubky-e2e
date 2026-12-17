@@ -885,8 +885,14 @@ export async function verifySellerPackingSlipAddress(
   await slipButton.waitFor({ state: 'visible', timeout: 30_000 });
   await slipButton.click();
 
-  const dialog = frame.getByRole('dialog', { name: /^packing slip$/i });
+  const dialog = frame.getByRole('dialog');
   await dialog.waitFor({ state: 'visible', timeout: 15_000 });
+  const dialogTitle = dialog.getByTestId('dialog-title');
+  await dialogTitle.waitFor({ state: 'visible', timeout: 10_000 });
+  const slipHeading = (await dialogTitle.innerText()).replace(/\s+/g, ' ').trim();
+  if (!/^packing slip$/i.test(slipHeading)) {
+    throw new Error(`Unexpected packing slip dialog title: "${slipHeading}".`);
+  }
   const slip = dialog.locator('[data-packing-slip]');
   await slip.waitFor({ state: 'visible', timeout: 15_000 });
 
@@ -960,8 +966,14 @@ export async function markOrderShipped(
   }
   await markShippedButton.click();
 
-  const dialog = frame.getByRole('dialog', { name: /^mark as shipped$/i });
+  const dialog = frame.getByRole('dialog');
   await dialog.waitFor({ state: 'visible', timeout: 15_000 });
+  const dialogTitle = dialog.getByTestId('dialog-title');
+  await dialogTitle.waitFor({ state: 'visible', timeout: 10_000 });
+  const shipHeading = (await dialogTitle.innerText()).replace(/\s+/g, ' ').trim();
+  if (!/^mark as shipped$/i.test(shipHeading)) {
+    throw new Error(`Unexpected Mark shipped dialog title: "${shipHeading}".`);
+  }
 
   await dialog.locator('#ship-carrier-select').click();
   const carrierOption = frame.getByRole('option', {

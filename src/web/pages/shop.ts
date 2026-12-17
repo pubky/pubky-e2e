@@ -351,8 +351,14 @@ export async function ensureSellerDeliveryKey(page: Page, baseUrl: string): Prom
 
   // First-time key creation OR creating a local key when an older key was published on another device.
   await createButton.click();
-  const dialog = frame.getByRole('dialog', { name: /^create your delivery key\?$/i });
+  const dialog = frame.getByRole('dialog');
   await dialog.waitFor({ state: 'visible', timeout: 15_000 });
+  const dialogTitle = dialog.getByTestId('dialog-title');
+  await dialogTitle.waitFor({ state: 'visible', timeout: 10_000 });
+  const dialogHeading = (await dialogTitle.innerText()).replace(/\s+/g, ' ').trim();
+  if (!/^create your delivery key\?$/i.test(dialogHeading)) {
+    throw new Error(`Unexpected delivery key confirmation dialog title: "${dialogHeading}".`);
+  }
   const confirmCreate = dialog.getByRole('button', { name: /^create key$/i });
   await confirmCreate.waitFor({ state: 'visible', timeout: 10_000 });
   await confirmCreate.click();

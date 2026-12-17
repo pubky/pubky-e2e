@@ -83,6 +83,7 @@ describe('ensureSellerDeliveryKey idempotency and redaction', () => {
       isVisible: () => boolean,
       isEnabled: () => boolean = () => true,
       onClick?: () => void,
+      text = '',
     ): Locator => {
       const control = {
         waitFor: async ({ state: waitState }: { state?: string } = {}) => {
@@ -94,12 +95,25 @@ describe('ensureSellerDeliveryKey idempotency and redaction', () => {
         },
         isVisible: async () => isVisible(),
         isEnabled: async () => isEnabled(),
+        innerText: async () => text,
         click: async () => {
           clicks.push(name);
           onClick?.();
         },
         first: () => control,
         or: () => control,
+        getByTestId: (id: string) => {
+          if (id === 'dialog-title') {
+            return makeControl(
+              'dialog:title',
+              () => state.dialogOpen,
+              () => true,
+              undefined,
+              'Create your delivery key?',
+            );
+          }
+          return makeControl(id, () => false);
+        },
         getByRole: (_role: string, opts?: { name?: RegExp }) => {
           if (opts?.name?.test('Create key')) {
             return makeControl(
