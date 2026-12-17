@@ -162,7 +162,7 @@ async function connectReceiving(
 async function waitForPaymentMethod(web: StagingBrowser, logPrefix: string): Promise<string> {
   const env = requireSellerEnv();
   const sellStarted = Date.now();
-  clearBitkitLogcat();
+  clearBitkitLogcat(`${logPrefix} payment method wait`);
   await openShopPath(web.page, env.pubkyAppBaseUrl, '/shop/marketplace/sell');
   const frame = shopFrame(web.page);
   const titleInput = frame.locator('input[name="title"]');

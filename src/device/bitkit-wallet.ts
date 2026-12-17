@@ -7,7 +7,13 @@ import {
   logBitkitDiagnosticLines,
   readFullBitkitLogcat,
 } from './bitkit-log';
-import { redactBitkitDiagnosticLine } from '../lib/paykit-logcat';
+import {
+  extractBitkitDiagnosticLines,
+  isBitkitDiagnosticLine,
+  redactBitkitDiagnosticLine,
+  scrubPaykitLogcat,
+  type BitkitDiagnosticLine,
+} from '../lib/paykit-logcat';
 import { diagnosticVisibleRestoreControls } from './diagnostics';
 import {
   isAndroidRecording,
@@ -30,8 +36,7 @@ const SHEET_CLICKS = [
 /** Sheets the Bitkit helpers close with a downward swipe. */
 const SHEET_SWIPES = ['QuickpayIntro-button', 'BackupIntroViewDescription'] as const;
 
-const RESTORE_LOG =
-  /vss|ldk|electrum|electrs|spark|breez|firebase|spending balance|channel|restore|waitForRestoreIfNeeded|revealReceiveAddresses|Full restore starting|WalletRestoreError|WalletRestoreState|WalletBackupRestorePendingError|requireWalletRestoreComplete|KeepContactPaymentsOnUseCase|Turning (?:private|public) payments on|Failed to turn (?:private|public) payments on|GetStarted/i;
+const RESTORE_LOG = /vss|ldk|electrum|electrs|spark|breez|firebase|spending balance|channel|restore|GetStarted/i;
 
 const SHEET_CLICK_PATTERN = `^(${SHEET_CLICKS.join('|')})$`;
 const SHEET_SWIPE_PATTERN = `^(${SHEET_SWIPES.join('|')})$`;
@@ -134,24 +139,39 @@ async function visibleControls(): Promise<string[]> {
 function restoreExcerpt(text: string): string[] {
   return text
     .split('\n')
-    .filter((line) => RESTORE_LOG.test(line))
+    .filter((line) => RESTORE_LOG.test(line) || isBitkitDiagnosticLine(line))
     .map((line) => redactBitkitDiagnosticLine(line).slice(0, 360))
     .filter((line) => line.length > 0)
-    .filter((line) => !/pubkyauth|authorization|httprelay|inbox\/|secret=/i.test(line))
+    .filter((line) => !/authorization|httprelay|inbox\//i.test(line))
     .slice(-120);
 }
 
-/** Writes a restore note and surfaces restore-timeout / KeepContactPaymentsOnUseCase STEP/WARN lines. */
-export function saveRestoreNote(label: string, visible: string[]): string[] {
+export type RestoreNoteResult = {
+  excerpt: string[];
+  diagnostics: BitkitDiagnosticLine[];
+};
+
+/**
+ * Writes a restore note and full scrubbed restore logcat to artifacts/restore/,
+ * and surfaces restore-timeout / KeepContactPaymentsOnUseCase STEP/WARN lines.
+ */
+export function saveRestoreNote(label: string, visible: string[], role?: string): RestoreNoteResult {
   const directory = path.resolve('artifacts', 'restore');
   fs.mkdirSync(directory, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'restore';
+  const scopedLabel = role ? `${role} ${label}` : label;
+  const slug = scopedLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'restore';
   const fullLogcat = readFullBitkitLogcat();
-  logBitkitDiagnosticLines(label, fullLogcat);
+  logBitkitDiagnosticLines(scopedLabel, fullLogcat);
+  const diagnostics = extractBitkitDiagnosticLines(fullLogcat);
+  const scrubbedFull = scrubPaykitLogcat(fullLogcat);
+  fs.writeFileSync(
+    path.join(directory, `${stamp}-${slug}.logcat.txt`),
+    scrubbedFull.endsWith('\n') ? scrubbedFull : `${scrubbedFull}\n`,
+  );
   const excerpt = restoreExcerpt(fullLogcat);
   const body = [
-    `label: ${label}`,
+    `label: ${scopedLabel}`,
     `visible: ${visible.join(', ') || 'none of the known controls'}`,
     '',
     ...excerpt,
@@ -160,11 +180,11 @@ export function saveRestoreNote(label: string, visible: string[]): string[] {
   fs.writeFileSync(path.join(directory, `${stamp}-${slug}.txt`), body);
   console.log(`Restore note ${slug}: visible ${visible.join(', ') || 'none'}. Log lines ${excerpt.length}.`);
   for (const line of excerpt.slice(0, 8)) console.log(line);
-  return excerpt;
+  return { excerpt, diagnostics };
 }
 
 export function saveBitkitSetupLogcat(): void {
-  saveRestoreNote('setup-timeout', []);
+  saveRestoreNote('setup-timeout', [], 'signup');
 }
 
 let currentWalletRole: string | undefined;
@@ -241,16 +261,19 @@ export async function restoreWalletFromSeed(seed: string, role = 'wallet'): Prom
   armSeedRedaction();
   logger.setLevel('webdriver', 'silent');
   logger.setMaskingPatterns(seed);
-  clearBitkitLogcat();
+  const priorRole = activeWallet();
+  clearBitkitLogcat(priorRole ? `${priorRole} before ${role} restore` : `before ${role} restore`);
   try {
     await restoreWallet(seed, { reinstall: true });
   } catch (error) {
     const visible = await visibleControls();
-    const excerpt = saveRestoreNote('restore-failed', visible);
+    const { excerpt, diagnostics } = saveRestoreNote('restore-failed', visible, role);
     // Final policy: fail fast on Bitkit's restore error screen (WalletRestoreErrorView / TryAgainButton)
     // and log it as a Bitkit finding. Never tap Try Again.
     if (visible.includes('TryAgainButton') || (error instanceof Error && error.message.includes('WalletRestoreErrorView'))) {
-      const timeoutLine = excerpt.find((line) => /waitForRestoreIfNeeded timeout/i.test(line));
+      const timeoutLine =
+        diagnostics.find((entry) => /waitForRestoreIfNeeded\s+timeout/i.test(entry.message))?.message
+        ?? excerpt.find((line) => /waitForRestoreIfNeeded\s+timeout/i.test(line));
       const detail = timeoutLine ? ` Logcat: ${timeoutLine}.` : '';
       const finding = `Bitkit finding (${role}): wallet restore hit WalletRestoreErrorView ("SPENDING BALANCE ERROR", TryAgainButton) while waiting for GetStartedButton (failed fast; never tapping Try Again).${detail}`;
       console.log(`::warning title=Bitkit restore finding::${finding}`);
@@ -278,5 +301,5 @@ export async function restoreWalletFromSeed(seed: string, role = 'wallet'): Prom
     );
   }
   const visible = await visibleControls();
-  saveRestoreNote('restore-ok', visible);
+  saveRestoreNote('restore-ok', visible, role);
 }

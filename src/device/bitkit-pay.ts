@@ -351,7 +351,7 @@ export async function completeBitkitPayment(
 ): Promise<void> {
   const origin = checkoutOrigin();
   startPaykitLatency(origin);
-  clearBitkitLogcat();
+  clearBitkitLogcat('buyer payment');
   if (!prePaymentActivitySnapshot) {
     const row = await readNewestActivityRowOnDevice();
     if (row.found) prePaymentActivitySnapshot = row;
@@ -623,7 +623,7 @@ export async function notePurchaseActivity(
   const origin = checkoutPayClickedAtMs() ?? Date.now();
   const started = Date.now();
   const deadline = started + ACTIVITY_CHECK_MS;
-  clearBitkitLogcat();
+  clearBitkitLogcat('buyer tx check');
   const mined = await mineRegtestBlocks(2);
   let lastMinedAt = Date.now();
   console.log(`buyer: mined ${mined.count} blocks after the web order passed (HTTP ${mined.status}).`);
