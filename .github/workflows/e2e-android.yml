@@ -139,15 +139,23 @@ jobs:
                 --jq '[.[] | select(.draft | not) | select(.prerelease | not) | select(.tag_name | startswith("bitkit-")) | select(any(.assets[]; .name == "bitkit_e2e.apk"))][0].tag_name // ""'
             )"
           fi
+          asset_id=""
+          if [ -n "$tag" ]; then
+            asset_id="$(
+              gh release view "$tag" --repo "${GITHUB_REPOSITORY}" --json assets \
+                --jq '[.assets[] | select(.name == "bitkit_e2e.apk")][0].id // ""' 2>/dev/null || true
+            )"
+          fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "asset_id=${asset_id}" >> "$GITHUB_OUTPUT"
 
       - name: Cache Bitkit APK
-        if: steps.apk_tag.outputs.tag != ''
+        if: steps.apk_tag.outputs.tag != '' && steps.apk_tag.outputs.asset_id != ''
         id: apk_cache
         uses: actions/cache@v4
         with:
           path: aut/bitkit_e2e.apk
-          key: bitkit-apk-${{ steps.apk_tag.outputs.tag }}
+          key: bitkit-apk-${{ steps.apk_tag.outputs.tag }}-${{ steps.apk_tag.outputs.asset_id }}
 
       - name: Download Bitkit APK
         if: steps.apk_cache.outputs.cache-hit != 'true'
