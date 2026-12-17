@@ -3,40 +3,33 @@ import path from 'node:path';
 import logger from '@wdio/logger';
 import { elementById, restoreWallet, swipeFullScreen } from '@bitkit/helpers/actions';
 import { clearBitkitLogcat, readBitkitLogcat, scrubBitkitLog } from './bitkit-log';
-import { markRedaction, noteVideoReveal } from '../lib/videos';
+import { diagnosticVisibleRestoreControls } from './diagnostics';
+import {
+  isAndroidRecording,
+  logStepWarn,
+  markRedaction,
+  noteVideoReveal,
+  startAndroidRecording,
+  stopAndroidRecording,
+} from '../lib/videos';
 
-/** Buttons that close a sheet covering the restored home. One click, then re-check. */
+/** Buttons that close a non-error intro/info sheet covering the restored home. One click, then re-check. */
 const SHEET_CLICKS = [
   'ReceivedTransactionButton',
-  'TryAgainButton',
-  'GetStartedButton',
   'UsdtIntroDecline',
   'BackupIntroViewCancel',
   'HighBalanceSheetContinue',
   'BackgroundPaymentsIntro-later',
-  'MoveToSparkIntroLater',
-  'UpdateSpendingBalanceLater',
-  'UpdateSpendingBalanceDismiss',
-  'SpendingBalanceUpdatedOk',
 ] as const;
 
 /** Sheets the Bitkit helpers close with a downward swipe. */
 const SHEET_SWIPES = ['QuickpayIntro-button', 'BackupIntroViewDescription'] as const;
 
 const RESTORE_LOG =
-  /vss|ldk|electrum|electrs|spark|breez|firebase|spending balance|channel|restore|GetStarted|MoveToSpark/i;
+  /vss|ldk|electrum|electrs|spark|breez|firebase|spending balance|channel|restore|waitForRestoreIfNeeded|WalletRestoreError|GetStarted/i;
 
-function sourceHas(xml: string, id: string): boolean {
-  return xml.includes(`resource-id="${id}"`) || xml.includes(`content-desc="${id}"`);
-}
-
-async function pageSource(): Promise<string> {
-  try {
-    return await driver.getPageSource();
-  } catch {
-    return '';
-  }
-}
+const SHEET_CLICK_PATTERN = `^(${SHEET_CLICKS.join('|')})$`;
+const SHEET_SWIPE_PATTERN = `^(${SHEET_SWIPES.join('|')})$`;
 
 async function shown(id: string): Promise<boolean> {
   try {
@@ -46,12 +39,39 @@ async function shown(id: string): Promise<boolean> {
   }
 }
 
+async function matchingControlId(pattern: string): Promise<string | undefined> {
+  try {
+    const el = driver.$(`android=new UiSelector().resourceIdMatches("${pattern}")`);
+    if (!(await el.isDisplayed())) return undefined;
+    const raw = (await el.getAttribute('resource-id')) ?? '';
+    return raw.includes('/') ? (raw.split('/').pop() ?? raw) : raw;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Closes one sheet that is covering the wallet, then returns its id.
- * The page source narrows the candidates. A control is only tapped when it is actually displayed.
+ * Closes one non-error intro/info sheet covering the wallet using direct resource-id
+ * element locators (no page-source XML scan), then returns its id.
  */
 export async function dismissOneBlockingSheet(): Promise<string | undefined> {
-  return dismissFromSource(await pageSource());
+  const clickId = await matchingControlId(SHEET_CLICK_PATTERN);
+  if (clickId) {
+    if (clickId === 'ReceivedTransactionButton') {
+      await dismissReceivedBitcoinSheet();
+      return clickId;
+    }
+    await elementById(clickId).click();
+    console.log(`Bitkit sheet dismissed: ${clickId}`);
+    return clickId;
+  }
+  const swipeId = await matchingControlId(SHEET_SWIPE_PATTERN);
+  if (swipeId) {
+    await swipeFullScreen('down');
+    console.log(`Bitkit sheet swiped away: ${swipeId}`);
+    return swipeId;
+  }
+  return undefined;
 }
 
 async function homeShown(): Promise<boolean> {
@@ -63,33 +83,20 @@ export async function revealWalletHome(timeoutMs = 20_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (await homeShown()) return true;
-    const dismissed = await dismissFromSource(await pageSource());
+    const dismissed = await dismissOneBlockingSheet();
     if (!dismissed) await driver.pause(400);
   }
   return homeShown();
-}
-
-function moneyTexts(xml: string): string[] {
-  const found: string[] = [];
-  for (const match of xml.matchAll(/text="([^"]+)"[^>]*resource-id="MoneyText"/g)) {
-    if (match[1]) found.push(match[1]);
-  }
-  return found;
 }
 
 /**
  * Records a Received Bitcoin sheet. Bitkit shows it for a mempool receive whose seen flag
  * was not restored. Confirmed receives should stay silent, so the warning says which it looked like.
  */
-function warnReceivedBitcoinSheet(before: string, after: string): void {
+export function warnReceivedBitcoinSheet(amount = 'unknown', looked = 'not checked'): void {
   const flagged = globalThis as { __pubkyReceivedSheetWarned?: boolean };
   if (flagged.__pubkyReceivedSheetWarned) return;
   flagged.__pubkyReceivedSheetWarned = true;
-  const amounts = moneyTexts(before);
-  const amount = amounts.length > 0 ? amounts.join(' / ') : 'unknown';
-  const confirms = /confirms in/i.test(before) || /confirms in/i.test(after);
-  const activity = /ActivityShort|ActivitySavings/.test(before) || /ActivityShort|ActivitySavings/.test(after);
-  const looked = confirms ? 'showed Confirms in' : activity ? 'did not show Confirms in' : 'was not in the tree';
   const line = `Received Bitcoin sheet during restore. Amount ${amount}. Activity row ${looked}.`;
   console.log(`::warning title=Received Bitcoin sheet::${line}`);
   const summary = process.env.GITHUB_STEP_SUMMARY;
@@ -99,47 +106,20 @@ function warnReceivedBitcoinSheet(before: string, after: string): void {
   fs.appendFileSync(path.join(directory, 'received-sheet.txt'), `${line}\n`);
 }
 
-async function dismissReceivedBitcoinSheet(before: string): Promise<void> {
+(globalThis as { __pubkyWarnReceivedBitcoinSheet?: typeof warnReceivedBitcoinSheet }).__pubkyWarnReceivedBitcoinSheet =
+  warnReceivedBitcoinSheet;
+
+async function dismissReceivedBitcoinSheet(): Promise<void> {
+  const amount = await elementById('MoneyText').getText().catch(() => 'unknown');
   await elementById('ReceivedTransactionButton').click();
   await driver.pause(600);
-  warnReceivedBitcoinSheet(before, await pageSource());
+  const hasActivity = await shown('ActivityShort-0');
+  warnReceivedBitcoinSheet(amount || 'unknown', hasActivity ? 'present' : 'not visible');
   console.log('Bitkit sheet dismissed: ReceivedTransactionButton');
 }
 
-async function dismissFromSource(xml: string): Promise<string | undefined> {
-  for (const id of SHEET_CLICKS) {
-    if (!sourceHas(xml, id) || !(await shown(id))) continue;
-    if (id === 'ReceivedTransactionButton') {
-      await dismissReceivedBitcoinSheet(xml);
-      return id;
-    }
-    await elementById(id).click();
-    console.log(`Bitkit sheet dismissed: ${id}`);
-    return id;
-  }
-  for (const id of SHEET_SWIPES) {
-    if (!sourceHas(xml, id) || !(await shown(id))) continue;
-    await swipeFullScreen('down');
-    console.log(`Bitkit sheet swiped away: ${id}`);
-    return id;
-  }
-  return undefined;
-}
-
-function listedIds(xml: string): string[] {
-  const found = new Set<string>();
-  for (const match of xml.matchAll(/(?:resource-id|content-desc)="([^"]+)"/g)) {
-    const raw = match[1] ?? '';
-    const id = raw.includes('/') ? (raw.split('/').pop() ?? raw) : raw;
-    if (!id || id.startsWith('android:') || id.length > 80) continue;
-    if (/seed|mnemonic|word|priv/i.test(id)) continue;
-    found.add(id);
-  }
-  return [...found].slice(0, 30);
-}
-
 async function visibleControls(): Promise<string[]> {
-  return listedIds(await pageSource());
+  return diagnosticVisibleRestoreControls();
 }
 
 /**
@@ -153,11 +133,11 @@ function restoreExcerpt(text: string): string[] {
     .filter((line) => line.length > 0 && RESTORE_LOG.test(line))
     .filter((line) => !/privatekey|mnemonic|pubkyauth|authorization|httprelay|inbox\/|secret=/i.test(line))
     .filter((line) => !/[A-Za-z0-9+/=]{40,}/.test(line))
-    .slice(0, 40);
+    .slice(-80);
 }
 
 /** Writes a small restore note on every attempt, including when a later retry passes. */
-export function saveRestoreNote(label: string, visible: string[]): void {
+export function saveRestoreNote(label: string, visible: string[]): string[] {
   const directory = path.resolve('artifacts', 'restore');
   fs.mkdirSync(directory, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -173,26 +153,50 @@ export function saveRestoreNote(label: string, visible: string[]): void {
   fs.writeFileSync(path.join(directory, `${stamp}-${slug}.txt`), body);
   console.log(`Restore note ${slug}: visible ${visible.join(', ') || 'none'}. Log lines ${excerpt.length}.`);
   for (const line of excerpt.slice(0, 8)) console.log(line);
+  return excerpt;
 }
 
 export function saveBitkitSetupLogcat(): void {
   saveRestoreNote('setup-timeout', []);
 }
 
-const activeWalletPath = path.resolve('artifacts', 'active-wallet.txt');
+let currentWalletRole: string | undefined;
+let walletHomeAtMs: number | undefined;
 
 export function noteActiveWallet(role: string): void {
-  fs.mkdirSync(path.dirname(activeWalletPath), { recursive: true });
-  fs.writeFileSync(activeWalletPath, `${role}\n`);
+  currentWalletRole = role;
+  walletHomeAtMs = Date.now();
 }
 
 export function activeWallet(): string | undefined {
-  try {
-    const role = fs.readFileSync(activeWalletPath, 'utf8').trim();
-    return role || undefined;
-  } catch {
-    return undefined;
+  return currentWalletRole;
+}
+
+/**
+ * Conditionally dismisses Bitkit's delayed UsdtIntro sheet (UsdtIntroSheet.kt:
+ * testTag="UsdtIntro", decline button testTag="UsdtIntroDecline") if it is
+ * currently displayed. Taps UsdtIntroDecline once, asserts UsdtIntro is gone,
+ * and logs a STEP line with whether the sheet appeared and how long after
+ * wallet home. No blind taps, no retries, no generic back presses.
+ */
+export async function dismissUsdtIntroIfShown(journey: string): Promise<boolean> {
+  const sinceHomeMs = walletHomeAtMs !== undefined ? Date.now() - walletHomeAtMs : undefined;
+  const sinceHomeLabel =
+    sinceHomeMs !== undefined ? `${(sinceHomeMs / 1000).toFixed(1)}s after wallet home` : 'wallet home time unknown';
+  const sheetShown = await shown('UsdtIntro');
+  const declineShown = sheetShown || (await shown('UsdtIntroDecline'));
+  if (!declineShown) {
+    console.log(`STEP ${journey}: usdt-intro sheet not shown (${sinceHomeLabel})`);
+    return false;
   }
+  const decline = elementById('UsdtIntroDecline');
+  if (!(await decline.isDisplayed().catch(() => false))) {
+    throw new Error(`UsdtIntro sheet is visible (${sinceHomeLabel}) but UsdtIntroDecline control is not displayed.`);
+  }
+  await decline.click();
+  await elementById('UsdtIntro').waitForDisplayed({ reverse: true, timeout: 10_000 });
+  console.log(`STEP ${journey}: usdt-intro sheet appeared (${sinceHomeLabel}) and dismissed via UsdtIntroDecline`);
+  return true;
 }
 
 /** The vendored restore calls this only while seed words are on screen. */
@@ -200,13 +204,14 @@ function armSeedRedaction(): void {
   let openedAt: number | undefined;
   (globalThis as { __pubkySeedRedaction?: (phase: 'start' | 'end') => void }).__pubkySeedRedaction = (phase) => {
     if (phase === 'start') {
-      openedAt = Date.now() - 250;
+      // Screen recording timestamps lag the wall clock, so the cut has to start early.
+      openedAt = Date.now() - 12_000;
       return;
     }
     if (openedAt === undefined) return;
     const start = openedAt;
     openedAt = undefined;
-    markRedaction('android', start, Date.now() + 400, 'seed entry removed');
+    markRedaction('android', start, Date.now() + 3_000, 'seed entry removed');
     noteVideoReveal(Date.now());
   };
 }
@@ -221,6 +226,11 @@ export async function restoreWalletFromSeed(seed: string, role = 'wallet'): Prom
     console.log(`Bitkit already has the ${role} wallet loaded. Skipping restore.`);
     return;
   }
+  const wasRecording = isAndroidRecording();
+  if (wasRecording) {
+    await stopAndroidRecording();
+  }
+  const restoreStartedAt = Date.now();
   armSeedRedaction();
   logger.setLevel('webdriver', 'silent');
   logger.setMaskingPatterns(seed);
@@ -228,15 +238,38 @@ export async function restoreWalletFromSeed(seed: string, role = 'wallet'): Prom
   try {
     await restoreWallet(seed, { reinstall: true });
   } catch (error) {
-    const revealed = await revealWalletHome();
     const visible = await visibleControls();
-    saveRestoreNote(revealed ? 'restore-recovered' : 'restore-timeout', visible);
-    if (!revealed) throw error;
-    console.log('Bitkit home was behind a sheet. Continuing.');
+    const excerpt = saveRestoreNote('restore-failed', visible);
+    // Final policy: fail fast on Bitkit's restore error screen (WalletRestoreErrorView / TryAgainButton)
+    // and log it as a Bitkit finding. Never tap Try Again.
+    if (visible.includes('TryAgainButton') || (error instanceof Error && error.message.includes('WalletRestoreErrorView'))) {
+      const timeoutLine = excerpt.find((line) => /waitForRestoreIfNeeded timeout/i.test(line));
+      const detail = timeoutLine ? ` Logcat: ${timeoutLine}.` : '';
+      const finding = `Bitkit finding (${role}): wallet restore hit WalletRestoreErrorView ("SPENDING BALANCE ERROR", TryAgainButton) while waiting for GetStartedButton (failed fast; never tapping Try Again).${detail}`;
+      console.log(`::warning title=Bitkit restore finding::${finding}`);
+      const summary = process.env.GITHUB_STEP_SUMMARY;
+      if (summary) {
+        fs.appendFileSync(summary, `- ${finding}\n`);
+      }
+    }
+    throw error;
   } finally {
     logger.setLevel('webdriver', 'info');
+    markRedaction('android', restoreStartedAt, Date.now(), 'seed entry removed');
+    noteVideoReveal(Date.now());
+    if (wasRecording) {
+      await startAndroidRecording();
+    }
   }
   noteActiveWallet(role);
+  const restoreDurationMs = Date.now() - restoreStartedAt;
+  if (restoreDurationMs > 60_000) {
+    logStepWarn(
+      `${role}: restore wallet slow`,
+      restoreDurationMs,
+      `Bitkit wallet restore took ${Math.ceil(restoreDurationMs / 1000)}s (limit 300s).`,
+    );
+  }
   const visible = await visibleControls();
   saveRestoreNote('restore-ok', visible);
 }

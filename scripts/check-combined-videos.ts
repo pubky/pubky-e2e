@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 /**
- * Fails the job when a test that opened both recordings has no combined video,
- * or when redaction removed a recording that the test started.
+ * Fails the job when video artefacts or timing metadata are missing,
+ * when a recording failed to start, or when redaction removed a recording.
  */
 
 type Timing = {
@@ -34,15 +34,29 @@ function readTiming(file: string): Timing | undefined {
 
 function main(): void {
   const root = path.resolve(process.argv[2] ?? 'artifacts/videos');
-  if (!fs.existsSync(root)) return;
-  const failures: string[] = [];
+  if (!fs.existsSync(root)) {
+    throw new Error(`Video directory ${root} does not exist.`);
+  }
   const specs = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  if (specs.length === 0) {
+    throw new Error(`No spec video directories were found in ${root}.`);
+  }
+  const failures: string[] = [];
   for (const spec of specs) {
     const directory = path.join(root, spec.name);
     const timing = readTiming(path.join(directory, 'timing.json'));
-    if (!timing) continue;
+    if (!timing) {
+      failures.push(`${spec.name} is missing a valid timing.json.`);
+      continue;
+    }
     const androidStarted = typeof timing.androidStartedAtMs === 'number';
     const browserStarted = typeof timing.browserStartedAtMs === 'number';
+    if (!androidStarted) {
+      failures.push(`${spec.name} never started its Android recording.`);
+    }
+    if (!browserStarted) {
+      failures.push(`${spec.name} never started its browser recording.`);
+    }
     const androidFile = typeof timing.android === 'string' ? path.join(directory, timing.android) : '';
     const browserFile = typeof timing.browser === 'string' ? path.join(directory, timing.browser) : '';
     const timelineAndroid = path.join(directory, 'timeline-android.mp4');

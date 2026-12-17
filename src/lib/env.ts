@@ -10,7 +10,7 @@ export const SIGNUP_SECRET_NAMES = [
   'STAGING_SMS_CODE',
 ] as const;
 
-/** seller-listing-bitkit reads the seller seed. Buyer seed and Blocktank auth are redacted if set. */
+/** marketplace-sell-buy-bitkit reads seller/buyer seeds and Blocktank auth. All are redacted when set. */
 export const LATER_PHASE_SECRET_NAMES = [
   'BITKIT_SELLER_SEED',
   'BITKIT_BUYER_SEED',
@@ -67,7 +67,7 @@ export type SellerEnv = SignupEnv & {
   sellerSeed: string;
 };
 
-/** seller-listing-bitkit needs the staging secrets plus the seller mnemonic. The mnemonic is never included in errors. */
+/** marketplace-sell-buy-bitkit needs the staging secrets plus the seller mnemonic. The mnemonic is never included in errors. */
 export function requireSellerEnv(): SellerEnv {
   const base = requireSignupEnv();
   const sellerSeed = read('BITKIT_SELLER_SEED');
@@ -81,17 +81,48 @@ export function requireSellerEnv(): SellerEnv {
   return { ...base, sellerSeed };
 }
 
-/** Optional values. Empty when the secret is unset. */
-export function laterPhaseSecrets(): {
-  bitkitSellerSeed: string;
-  bitkitBuyerSeed: string;
-  blocktankRegtestAuth: string;
-} {
-  return {
-    bitkitSellerSeed: read('BITKIT_SELLER_SEED'),
-    bitkitBuyerSeed: read('BITKIT_BUYER_SEED'),
-    blocktankRegtestAuth: read('BLOCKTANK_REGTEST_AUTH'),
-  };
+export type MarketplaceEnv = SellerEnv & {
+  buyerSeed: string;
+};
+
+/** The purchase needs the seller env plus the buyer mnemonic. The mnemonic is never included in errors. */
+export function requireMarketplaceEnv(): MarketplaceEnv {
+  const base = requireSellerEnv();
+  const buyerSeed = read('BITKIT_BUYER_SEED');
+  if (!buyerSeed) {
+    throw new Error('Missing required environment variables: BITKIT_BUYER_SEED. No values are printed.');
+  }
+  const words = buyerSeed.split(/\s+/).filter((word) => word.length > 0);
+  if (words.length !== 12 && words.length !== 24) {
+    throw new Error('BITKIT_BUYER_SEED must be a 12 or 24 word mnemonic.');
+  }
+  if (!read('BLOCKTANK_REGTEST_AUTH')) {
+    throw new Error('Missing required environment variables: BLOCKTANK_REGTEST_AUTH. No values are printed.');
+  }
+  return { ...base, buyerSeed };
+}
+
+function derivedSecretEntries(): Array<{ value: string; label: string }> {
+  const entries: Array<{ value: string; label: string }> = [];
+  const blocktank = read('BLOCKTANK_REGTEST_AUTH');
+  if (blocktank.length >= 4) {
+    const encoded = Buffer.from(blocktank).toString('base64');
+    entries.push({ value: encoded, label: 'BLOCKTANK_REGTEST_AUTH_B64' });
+  }
+  const user = read('STAGING_BASIC_AUTH_USER');
+  const pass = read('STAGING_BASIC_AUTH_PASS');
+  if (user && pass) {
+    const encoded = Buffer.from(`${user}:${pass}`).toString('base64');
+    entries.push({ value: encoded, label: 'STAGING_BASIC_AUTH_B64' });
+  }
+  const wireguard = process.env.PROTONVPN_WG_CONFIG ?? '';
+  for (const match of wireguard.matchAll(/^(PrivateKey|PresharedKey|PublicKey|Endpoint)\s*=\s*(\S+)/gm)) {
+    const value = match[2]?.trim() ?? '';
+    if (value.length >= 4) {
+      entries.push({ value, label: `WIREGUARD_${match[1].toUpperCase()}` });
+    }
+  }
+  return entries;
 }
 
 export function redact(text: string): string {
@@ -101,5 +132,25 @@ export function redact(text: string): string {
     if (value.length < 4) continue;
     redacted = redacted.split(value).join(`[REDACTED:${name}]`);
   }
-  return redacted;
+  for (const entry of derivedSecretEntries()) {
+    redacted = redacted.split(entry.value).join(`[REDACTED:${entry.label}]`);
+  }
+  return redacted
+    .replace(/pubkyauth:\/\/\S+/gi, '[REDACTED:pubkyauth]')
+    .replace(/\b(Bearer|Basic)\s+\S+/gi, '$1 [REDACTED]')
+    .replace(/(PrivateKey|PresharedKey)\s*=\s*\S+/gi, '$1 = [REDACTED]');
+}
+
+/** Redacts secrets and masks seed-word text attributes on Word-0..Word-23 nodes in UiAutomator XML. */
+export function redactDeviceXml(xml: string): string {
+  const maskedWords = xml
+    .replace(
+      /(<[^<>]*\bresource-id="Word-\d+"[^<>]*?\btext=")([^"]*)(")/g,
+      '$1[REDACTED:SEED_WORD]$3',
+    )
+    .replace(
+      /(<[^<>]*\btext=")([^"]*)("[^<>]*?\bresource-id="Word-\d+")/g,
+      '$1[REDACTED:SEED_WORD]$3',
+    );
+  return redact(maskedWords);
 }

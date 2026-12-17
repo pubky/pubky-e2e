@@ -9,10 +9,11 @@ import {
   typeText,
 } from '@bitkit/helpers/actions';
 import { clearBitkitLogcat, saveAuthWindowLogcat } from './bitkit-log';
-import { noteAuthDuration, noteSyncMarker } from '../lib/videos';
+import { dismissUsdtIntroIfShown } from './bitkit-wallet';
+import { logStepWarn, noteAuthDuration, noteSyncMarker } from '../lib/videos';
 
-/** Staging can sit on Authorizing for a minute and still succeed. */
-const AUTH_TIMEOUT_MS = 180_000;
+/** Staging can sit on Authorizing for over two minutes during identity republishing and still succeed. */
+const AUTH_TIMEOUT_MS = 240_000;
 
 type AuthWatch = {
   startedAt: number;
@@ -48,55 +49,53 @@ async function authorizeStillShowing(): Promise<boolean> {
 }
 
 /**
- * The signup sheet keeps Authorize in a footer over the navigation bar. A click
- * can be reported as successful while the sheet stays on Authorize, so Create
- * Profile never appears. Wait until the button has settled, tap its upper half,
- * and repeat while the sheet is still there.
+ * Waits for PubkyAuthAuthorize to be displayed and enabled, lets the sheet settle,
+ * performs ONE deliberate tap on its upper half (clear of the nav bar), and confirms
+ * the Authorize button dismisses. No retries.
  */
-export async function pressAuthorizeUntilDismissed(): Promise<void> {
-  for (let attempt = 1; attempt <= 4; attempt += 1) {
-    const button = await elementById('PubkyAuthAuthorize');
-    await button.waitForDisplayed({ timeout: 20_000 });
-    noteSyncMarker('authorize-visible');
+export async function pressAuthorizeOnce(): Promise<void> {
+  const button = await elementById('PubkyAuthAuthorize');
+  await button.waitForDisplayed({ timeout: 20_000 });
+  const enableDeadline = Date.now() + 20_000;
+  while (Date.now() < enableDeadline) {
     const enabled = await button.getAttribute('enabled');
-    if (enabled === 'false') {
-      console.log('Bitkit Authorize is visible but not enabled yet.');
-      await driver.pause(1_000);
-      continue;
+    if (enabled !== 'false') break;
+    await driver.pause(500);
+  }
+  if ((await button.getAttribute('enabled')) === 'false') {
+    throw new Error('Bitkit PubkyAuthAuthorize button remained disabled for 20s.');
+  }
+  await driver.pause(400);
+  noteSyncMarker(pendingJourney === 'buyer' ? 'buyer-authorize-visible' : 'authorize-visible');
+  await driver.pause(400);
+  const location = await button.getLocation();
+  const size = await button.getSize();
+  const x = Math.round(location.x + size.width / 2);
+  const y = Math.round(location.y + Math.max(12, size.height * 0.35));
+  await driver.performActions([
+    {
+      type: 'pointer',
+      id: 'finger1',
+      parameters: { pointerType: 'touch' },
+      actions: [
+        { type: 'pointerMove', duration: 0, x, y },
+        { type: 'pointerDown', button: 0 },
+        { type: 'pause', duration: 120 },
+        { type: 'pointerUp', button: 0 },
+      ],
+    },
+  ]);
+  await driver.releaseActions();
+  const dismissDeadline = Date.now() + 15_000;
+  while (Date.now() < dismissDeadline) {
+    if (!(await authorizeStillShowing())) {
+      rememberAuthorizeTap();
+      return;
     }
-    await driver.pause(400);
-    const location = await button.getLocation();
-    const size = await button.getSize();
-    const x = Math.round(location.x + size.width / 2);
-    const y = Math.round(location.y + Math.max(12, size.height * 0.35));
-    await driver.performActions([
-      {
-        type: 'pointer',
-        id: 'finger1',
-        parameters: { pointerType: 'touch' },
-        actions: [
-          { type: 'pointerMove', duration: 0, x, y },
-          { type: 'pointerDown', button: 0 },
-          { type: 'pause', duration: 120 },
-          { type: 'pointerUp', button: 0 },
-        ],
-      },
-    ]);
-    await driver.releaseActions();
-    const deadline = Date.now() + 5_000;
-    while (Date.now() < deadline) {
-      if (!(await authorizeStillShowing())) {
-        rememberAuthorizeTap();
-        return;
-      }
-      await driver.pause(250);
-    }
-    console.log(
-      `Bitkit Authorize was still showing after tap ${attempt}. The button sits on the navigation bar, so the tap is repeated.`,
-    );
+    await driver.pause(250);
   }
   throw new Error(
-    'Bitkit stayed on the Authorize sheet. The tap reached the button, and the sheet did not move on to Authorizing or Create Profile.',
+    'Bitkit stayed on the Authorize sheet after a single tap. The sheet did not move on to Authorizing or Create Profile.',
   );
 }
 
@@ -111,16 +110,25 @@ async function sheetStillUp(): Promise<boolean> {
   return textDisplayed('Authorizing');
 }
 
+async function waitForSheetDismissed(timeoutMs = 2_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!(await sheetStillUp())) return true;
+    await driver.pause(200);
+  }
+  return !(await sheetStillUp());
+}
+
 /** Leaves an approval sheet that is stuck, so a fresh grant can be scanned. */
 export async function dismissPubkySheet(): Promise<void> {
   if (await elementById('NavigationBack').isDisplayed().catch(() => false)) {
     await tap('NavigationBack');
-    await driver.pause(800);
+    if (await waitForSheetDismissed()) return;
   }
   if (!(await sheetStillUp())) return;
   // In-flight approval ignores the sheet's back control. The system back key closes it.
   await driver.back();
-  await driver.pause(800);
+  await waitForSheetDismissed();
 }
 
 async function finishNewProfile(profileName: string): Promise<void> {
@@ -155,7 +163,7 @@ function webStillWaiting(pathname: string): boolean {
 }
 
 /** Home, profile, migration, or the shop means the web has left the auth screen. */
-function webShowsSignedIn(pathname: string): boolean {
+export function webShowsSignedIn(pathname: string): boolean {
   if (!pathname || webStillWaiting(pathname)) return false;
   return (
     pathname.includes('/home') ||
@@ -165,7 +173,7 @@ function webShowsSignedIn(pathname: string): boolean {
   );
 }
 
-async function nudgeMigration(page: Page): Promise<void> {
+export async function nudgeMigration(page: Page): Promise<void> {
   if (!pagePath(page).includes('/migration')) return;
   const confirm = page.locator('#social-migration-confirm-navigation-continue-btn');
   const summary = page.locator('#social-migration-summary-navigation-continue-btn');
@@ -194,6 +202,9 @@ function commitAuthDuration(elapsedMs: number): void {
   saveAuthWindowLogcat(journey);
   const seconds = Math.ceil(elapsedMs / 1000);
   console.log(`${journey}: pubky auth took ${seconds}s`);
+  if (elapsedMs > 30_000) {
+    logStepWarn(`${journey}: pubky auth slow`, elapsedMs, `Pubky auth took ${seconds}s (limit 240s).`);
+  }
 }
 
 /** Records the Authorize-to-signed-in time once the web has left its auth screen. */
@@ -218,46 +229,20 @@ async function waitForApprovalResult(profileName: string): Promise<'new-signup' 
   let lastLog = started;
   let kind: 'new-signup' | 'existing' | undefined;
   while (Date.now() < deadline) {
-    let profileVisible = false;
-    let okVisible = false;
     if (!kind) {
-      profileVisible = await profile.isDisplayed().catch(() => false);
-      if (profileVisible) {
+      if (await profile.isDisplayed().catch(() => false)) {
         await finishNewProfile(profileName);
         kind = 'new-signup';
-      } else {
-        okVisible = await ok.isDisplayed().catch(() => false);
-        if (okVisible) {
-          await tap('PubkyAuthOK');
-          kind = 'existing';
-        }
+      } else if (await ok.isDisplayed().catch(() => false)) {
+        await tap('PubkyAuthOK');
+        kind = 'existing';
       }
     }
     if (authWatch?.page) await noteWebReachedSignedIn(authWatch.page);
     const webDone = Boolean(authWatch?.webWasWaiting && authWatch.recorded);
-    const bitkitDone = kind !== undefined;
-    if (bitkitDone && (!authWatch?.webWasWaiting || webDone)) {
+    if (kind !== undefined && (!authWatch?.webWasWaiting || webDone)) {
       if (!authWatch?.recorded) commitAuthDuration(Date.now() - started);
-      return kind ?? 'existing';
-    }
-    if (webDone && !kind) {
-      const authorizing = await textDisplayed('Authorizing');
-      const authorize = await authorizeStillShowing();
-      if (!profileVisible && !okVisible && !authorizing && !authorize) {
-        const settled = Date.now() + 8_000;
-        while (Date.now() < settled) {
-          if (await profile.isDisplayed().catch(() => false)) break;
-          if (await ok.isDisplayed().catch(() => false)) break;
-          await driver.pause(400);
-        }
-        if (!(await profile.isDisplayed().catch(() => false)) && !(await ok.isDisplayed().catch(() => false))) {
-          return 'existing';
-        }
-      }
-    }
-    if (!kind && (await authorizeStillShowing())) {
-      await pressAuthorizeUntilDismissed();
-      continue;
+      return kind;
     }
     if (Date.now() - lastLog >= 15_000) {
       const seconds = Math.round((Date.now() - started) / 1000);
@@ -271,11 +256,13 @@ async function waitForApprovalResult(profileName: string): Promise<'new-signup' 
     }
   }
   if (authWatch?.page) await noteWebReachedSignedIn(authWatch.page);
-  if (!authWatch?.recorded) commitAuthDuration(Date.now() - started);
-  if (kind && (!authWatch?.webWasWaiting || authWatch.recorded)) return kind;
-  if (!authWatch?.webWasWaiting && authWatch?.recorded) return kind ?? 'existing';
+  if (kind !== undefined && (!authWatch?.webWasWaiting || authWatch.recorded)) {
+    if (!authWatch?.recorded) commitAuthDuration(Date.now() - started);
+    return kind;
+  }
+  saveAuthWindowLogcat(authWatch?.journey ?? 'pubky');
   throw new Error(
-    'Bitkit stayed on Authorizing after the approval was sent. The relay did not confirm the sign-in within 180s.',
+    `Bitkit stayed on Authorizing after the approval was sent. The relay did not confirm the sign-in within ${Math.round(AUTH_TIMEOUT_MS / 1000)}s.`,
   );
 }
 
@@ -294,14 +281,18 @@ export async function authorisePubkyLink(
   pendingPage = context?.page;
   logger.setLevel('webdriver', 'silent');
   try {
+    await dismissUsdtIntroIfShown(pendingJourney);
     await enterAddressViaScanPrompt(link, { acceptCameraPermission: false });
   } finally {
     logger.setLevel('webdriver', 'info');
   }
   await elementById('PubkyAuthAuthorize').waitForDisplayed({ timeout: 30_000 });
   if (link.startsWith('pubkyauth://signup')) {
-    await swipeUntil('PubkySignupHomeserver', 12_000);
+    const homeserverVisible = await swipeUntil('PubkySignupHomeserver', 12_000);
+    if (!homeserverVisible) {
+      throw new Error('PubkySignupHomeserver card did not appear on the Bitkit signup sheet.');
+    }
   }
-  await pressAuthorizeUntilDismissed();
+  await pressAuthorizeOnce();
   return waitForApprovalResult(profileName);
 }

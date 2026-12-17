@@ -1,6 +1,10 @@
 name: E2E Android
 
 on:
+  workflow_run:
+    workflows: ["Bitkit regtest APK"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       bitkit_version:
@@ -29,9 +33,11 @@ on:
 permissions:
   contents: read
 
+# scripts/** is listed above so a clock-check change reruns this job.
 jobs:
   checks:
     name: Lint & typecheck
+    if: github.event_name != 'workflow_run'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -53,6 +59,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Unit tests
+        run: npm test
+
       - name: Fetch Bitkit E2E helpers
         run: bash scripts/fetch-bitkit-e2e.sh
 
@@ -60,12 +69,15 @@ jobs:
         run: npx tsc --noEmit -p tsconfig.wdio.json
 
   e2e-android:
+    if: >-
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'success')
     # One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
     concurrency:
       group: e2e-android-bitkit-seeds
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       PUBKY_APP_BASE_URL: https://staging.pubky.app
       BACKEND: regtest
@@ -73,25 +85,34 @@ jobs:
       AUT_FILENAME: bitkit_e2e.apk
       CI: "true"
       BITKIT_APK_REFRESH: "1"
-      # The APK workflow on the same pull request may still be building. Wait up to 60 minutes.
+      # The APK workflow on the same pull request may still be building. Wait up to 80 minutes.
       BITKIT_APK_WAIT_SECONDS: "4800"
       BITKIT_APK_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.bitkit_version || '' }}
+      MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
       STAGING_BASIC_AUTH_USER: ${{ secrets.STAGING_BASIC_AUTH_USER }}
       STAGING_BASIC_AUTH_PASS: ${{ secrets.STAGING_BASIC_AUTH_PASS }}
       STAGING_SMS_NUMBER: ${{ secrets.STAGING_SMS_NUMBER }}
       STAGING_SMS_CODE: ${{ secrets.STAGING_SMS_CODE }}
       BITKIT_SELLER_SEED: ${{ secrets.BITKIT_SELLER_SEED }}
+      BITKIT_BUYER_SEED: ${{ secrets.BITKIT_BUYER_SEED }}
       BLOCKTANK_REGTEST_AUTH: ${{ secrets.BLOCKTANK_REGTEST_AUTH }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check signup secrets
+      - name: Check required secrets
+        env:
+          PROTONVPN_WG_CONFIG: ${{ secrets.PROTONVPN_WG_CONFIG }}
         run: |
           set -euo pipefail
+          required=(STAGING_BASIC_AUTH_USER STAGING_BASIC_AUTH_PASS STAGING_SMS_NUMBER STAGING_SMS_CODE)
+          case "$MOCHA_GREP" in
+            *signup*) ;;
+            *) required+=(BITKIT_SELLER_SEED BITKIT_BUYER_SEED BLOCKTANK_REGTEST_AUTH PROTONVPN_WG_CONFIG) ;;
+          esac
           missing=()
-          for name in STAGING_BASIC_AUTH_USER STAGING_BASIC_AUTH_PASS STAGING_SMS_NUMBER STAGING_SMS_CODE BITKIT_SELLER_SEED; do
+          for name in "${required[@]}"; do
             if [ -z "${!name}" ]; then
               missing+=("$name")
             fi
@@ -101,9 +122,35 @@ jobs:
             echo "No secret values are printed." >&2
             exit 1
           fi
-          echo "Signup secrets are set. Values are not printed."
+          echo "Required secrets are set. Values are not printed."
+
+      - name: Resolve Bitkit APK release tag
+        id: apk_tag
+        run: |
+          set -euo pipefail
+          if [ -n "${BITKIT_APK_VERSION:-}" ]; then
+            case "$BITKIT_APK_VERSION" in
+              bitkit-*) tag="$BITKIT_APK_VERSION" ;;
+              *) tag="bitkit-$BITKIT_APK_VERSION" ;;
+            esac
+          else
+            tag="$(
+              gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+                --jq '[.[] | select(.draft | not) | select(.prerelease | not) | select(.tag_name | startswith("bitkit-")) | select(any(.assets[]; .name == "bitkit_e2e.apk"))][0].tag_name // ""'
+            )"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Bitkit APK
+        if: steps.apk_tag.outputs.tag != ''
+        id: apk_cache
+        uses: actions/cache@v4
+        with:
+          path: aut/bitkit_e2e.apk
+          key: bitkit-apk-${{ steps.apk_tag.outputs.tag }}
 
       - name: Download Bitkit APK
+        if: steps.apk_cache.outputs.cache-hit != 'true'
         run: bash scripts/fetch-bitkit-apk.sh
 
       - name: Setup Node.js
@@ -133,8 +180,21 @@ jobs:
             console.log("UiAutomator2 5.0.0 is installed from node_modules.");
           '
 
+      - name: Cache Playwright Chromium
+        id: playwright_cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
       - name: Install Chromium
-        run: npx playwright-core install chromium --with-deps
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.playwright_cache.outputs.cache-hit }}" = "true" ]; then
+            npx playwright-core install-deps chromium
+          else
+            npx playwright-core install chromium --with-deps
+          fi
 
       - name: Fetch Bitkit E2E helpers
         run: bash scripts/fetch-bitkit-e2e.sh
@@ -172,22 +232,19 @@ jobs:
           sudo apt-get clean
           df -h /
 
-      - name: Install ffmpeg
+      - name: Install media and OCR tools
         run: |
           set -euo pipefail
-          if ! command -v ffmpeg >/dev/null 2>&1; then
+          packages=()
+          if ! command -v ffmpeg >/dev/null 2>&1; then packages+=(ffmpeg); fi
+          if ! command -v tesseract >/dev/null 2>&1; then packages+=(tesseract-ocr); fi
+          if [ ! -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ]; then packages+=(fonts-dejavu-core); fi
+          if [ "${#packages[@]}" -gt 0 ]; then
             sudo apt-get update
-            sudo apt-get install -y ffmpeg
-          fi
-          if [ ! -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ]; then
-            sudo apt-get update
-            sudo apt-get install -y fonts-dejavu-core
-          fi
-          if ! command -v tesseract >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y tesseract-ocr
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
           fi
           ffmpeg -version | head -n 1
+          tesseract --version | head -n 1
 
       - name: Proton egress
         id: proton
@@ -210,7 +267,7 @@ jobs:
 
       - name: Run Android tests
         id: android_e2e
-        timeout-minutes: 60
+        timeout-minutes: 100
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -220,13 +277,15 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none -partition-size 2048
           script: |
-            set -euo pipefail
             bash scripts/verify-emulator-egress.sh
             bash scripts/hide-android-navigation.sh
-            npx tsx scripts/mine-regtest-blocks.ts 2
+            bash -euo pipefail -c 'case "$MOCHA_GREP" in *signup*) ;; *) if [ -n "${BLOCKTANK_REGTEST_AUTH:-}" ]; then npx tsx scripts/mine-regtest-blocks.ts 2; fi ;; esac'
             npm run e2e:android -- --mochaOpts.grep "$MOCHA_GREP"
         env:
-          MOCHA_GREP: ${{ github.event_name == 'workflow_dispatch' && inputs.grep || 'Bitkit' }}
+          # A step over 30s is warned. Generous 12m timeouts accommodate Paykit latency without retries.
+          PAYMENT_STEP_WARN_MS: "30000"
+          PAYMENT_STEP_TIMEOUT_MS: "720000"
+          BITKIT_APK_TAG: ${{ steps.apk_tag.outputs.tag }}
 
       - name: Summarise suite
         if: always()
@@ -256,10 +315,29 @@ jobs:
         if: always()
         run: npm run videos:align
 
-      - name: Report slow pubky auth
+      - name: Report auth and payment timing
         if: always()
+        env:
+          PAYMENT_STEP_WARN_MS: "30000"
         run: npx tsx scripts/report-auth-timing.ts
 
+      - name: Upload Paykit latency
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: paykit-latency
+          path: artifacts/paykit-latency.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload Paykit traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-paykit-${{ github.run_attempt }}
+          path: artifacts/paykit/**
+          if-no-files-found: ignore
+          retention-days: 5
 
       - name: Upload restore notes
         if: always()
@@ -276,15 +354,6 @@ jobs:
         with:
           name: video-signup-sms-bitkit
           path: artifacts/videos/signup-sms-bitkit/signup-sms-bitkit.mp4
-          if-no-files-found: ignore
-          retention-days: 5
-
-      - name: Upload seller listing video
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: video-seller-listing-bitkit
-          path: artifacts/videos/seller-listing-bitkit/seller-listing-bitkit.mp4
           if-no-files-found: ignore
           retention-days: 5
 
@@ -308,25 +377,8 @@ jobs:
             !artifacts/videos/signup-sms-bitkit/android-*.mp4
             !artifacts/videos/signup-sms-bitkit/browser-*.webm
             !artifacts/videos/signup-sms-bitkit/.scratch-*
-            artifacts/web/**
-            artifacts/paykit/**
-            artifacts/restore/**
-            artifacts/device/**
-          if-no-files-found: ignore
-          retention-days: 5
-
-      - name: Upload seller listing debug
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: debug-seller-listing-bitkit
-          path: |
-            artifacts/videos/seller-listing-bitkit/**
-            !artifacts/videos/seller-listing-bitkit/seller-listing-bitkit.mp4
-            !artifacts/videos/seller-listing-bitkit/android-*.mp4
-            !artifacts/videos/seller-listing-bitkit/browser-*.webm
-            !artifacts/videos/seller-listing-bitkit/.scratch-*
-            artifacts/web/**
+            artifacts/web/signup-sms-bitkit/**
+            artifacts/diagnostics/**
             artifacts/paykit/**
             artifacts/restore/**
             artifacts/device/**
@@ -344,7 +396,8 @@ jobs:
             !artifacts/videos/marketplace-sell-buy-bitkit/android-*.mp4
             !artifacts/videos/marketplace-sell-buy-bitkit/browser-*.webm
             !artifacts/videos/marketplace-sell-buy-bitkit/.scratch-*
-            artifacts/web/**
+            artifacts/web/marketplace-sell-buy-bitkit/**
+            artifacts/diagnostics/**
             artifacts/paykit/**
             artifacts/restore/**
             artifacts/device/**

@@ -30,6 +30,7 @@ type Timing = {
   android?: string;
   revealAtMs?: number;
   browserSegments?: Segment[];
+  androidSegments?: Segment[];
   syncMarkers?: Array<{ name: string; atMs: number }>;
 };
 
@@ -88,15 +89,39 @@ function anchorFile(source: Segment, fallbackEnd?: number): Anchored | undefined
   return anchorSource({ ...source, endedAtMs: source.endedAtMs ?? fallbackEnd }, mediaMs);
 }
 
-function hstack(left: string, right: string, output: string, font: string | undefined): boolean {
+const SEPARATOR_WIDTH = 4;
+
+function hstack(
+  left: string,
+  right: string,
+  output: string,
+  font: string | undefined,
+  height: number,
+  separatorWidth = SEPARATOR_WIDTH,
+): boolean {
   const label = (text: string, input: string, out: string): string => {
     if (!font) return `[${input}]null[${out}]`;
     return `[${input}]drawtext=fontfile='${font.replace(/:/g, '\\:')}':text='${text}':x=16:y=16:fontsize=26:fontcolor=white:box=1:boxcolor=black@0.45:boxborderw=8[${out}]`;
   };
-  const filter = `${label('pubky-app (Chromium)', '0:v', 'left')};${label('Bitkit (Android)', '1:v', 'right')};[left][right]hstack=inputs=2[v]`;
+  const filter = [
+    label('pubky-app (Chromium)', '0:v', 'left'),
+    label('Bitkit (Android)', '1:v', 'right'),
+    `color=c=0x333333:s=${separatorWidth}x${height}:r=15,format=yuv420p[sep]`,
+    '[left][sep][right]hstack=inputs=3:shortest=1[v]',
+  ].join(';');
   const result = spawnSync(
     'ffmpeg',
-    ['-y', '-i', left, '-i', right, '-filter_complex', filter, '-map', '[v]', '-an', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', output],
+    [
+      '-y', '-i', left, '-i', right,
+      '-filter_complex', filter,
+      '-map', '[v]',
+      '-an',
+      '-c:v', 'libx264',
+      '-preset', 'veryfast',
+      '-pix_fmt', 'yuv420p',
+      '-movflags', '+faststart',
+      output,
+    ],
     { encoding: 'utf8' },
   );
   if (result.status !== 0) {
@@ -126,22 +151,22 @@ function combineSpec(directory: string): void {
     if (cuts === 'malformed') {
       throw new Error(`${path.basename(directory)}: a redaction window was malformed, so the recordings were not published.`);
     }
-    const androidPath = timing.android ? path.join(directory, timing.android) : '';
-    const android =
-      androidPath && typeof timing.androidStartedAtMs === 'number'
-        ? anchorFile({
-          file: androidPath,
-          startedAtMs: timing.androidStartedAtMs,
-          endedAtMs: timing.androidEndedAtMs,
-          label: 'Bitkit',
-        })
-        : undefined;
-    const hasAndroid = Boolean(android && fileOk(androidPath));
-    if (hasAndroid && android && android.lagMs > 1000) {
-      console.log(
-        `${path.basename(directory)}: Android's first frame is ${(android.lagMs / 1000).toFixed(1)}s after the start call. The track is anchored to when recording stopped.`,
-      );
-    }
+    const androidSegmentList = (timing.androidSegments ?? []).filter((segment) => segment.file);
+    const androidSources = androidSegmentList.length > 0
+      ? androidSegmentList
+      : timing.android && typeof timing.androidStartedAtMs === 'number'
+        ? [{ file: timing.android, startedAtMs: timing.androidStartedAtMs, endedAtMs: timing.androidEndedAtMs, label: 'Bitkit' }]
+        : [];
+    const androids = androidSources.flatMap((segment) => {
+      const anchored = anchorFile({
+        file: path.join(directory, segment.file),
+        startedAtMs: segment.startedAtMs,
+        endedAtMs: segment.endedAtMs,
+        label: segment.label ?? 'Bitkit',
+      });
+      return anchored && fileOk(anchored.file) ? [anchored] : [];
+    });
+    const hasAndroid = androids.length > 0;
     const segments = (timing.browserSegments ?? []).filter((segment) => segment.file);
     const browserSources = segments.length > 0
       ? segments
@@ -166,7 +191,7 @@ function combineSpec(directory: string): void {
       warn(`${path.basename(directory)} has no recordings to combine.`);
       return;
     }
-    if (!hasAndroid || !android) {
+    if (!hasAndroid) {
       warn(`${path.basename(directory)} has no Android recording to combine. Rendering redacted browser track only.`);
       const originMs = timelineOrigin(browsers[0].startMs, timing.revealAtMs, cuts);
       const endMs = Math.max(...browsers.map((browser) => browser.endMs));
@@ -177,18 +202,22 @@ function combineSpec(directory: string): void {
     }
     if (browsers.length === 0) {
       warn(`${path.basename(directory)} has no browser recording to combine. Rendering redacted Android track only.`);
-      const originMs = timelineOrigin(android.startMs, timing.revealAtMs, cuts);
-      const spans = timelineSpans(originMs, android.endMs, cuts);
-      const androidWidth = sideWidth(android.file, height);
-      renderTimeline({ inputs: [android], spans, output: androidOut, width: androidWidth, height, font });
+      const originMs = timelineOrigin(androids[0].startMs, timing.revealAtMs, cuts);
+      const endMs = Math.max(...androids.map((segment) => segment.endMs));
+      const spans = timelineSpans(originMs, endMs, cuts);
+      const androidWidth = sideWidth(androids[0].file, height);
+      renderTimeline({ inputs: androids, spans, output: androidOut, width: androidWidth, height, font });
       return;
     }
-    const originMs = timelineOrigin(android.startMs, timing.revealAtMs, cuts);
-    const endMs = Math.max(android.endMs, ...browsers.map((browser) => browser.endMs));
+    const originMs = timelineOrigin(androids[0].startMs, timing.revealAtMs, cuts);
+    const endMs = Math.max(
+      ...androids.map((segment) => segment.endMs),
+      ...browsers.map((browser) => browser.endMs),
+    );
     const spans = timelineSpans(originMs, endMs, cuts);
-    const androidWidth = sideWidth(android.file, height);
+    const androidWidth = sideWidth(androids[0].file, height);
     const browserWidth = sideWidth(browsers[0].file, height);
-    const androidOk = renderTimeline({ inputs: [android], spans, output: androidOut, width: androidWidth, height, font });
+    const androidOk = renderTimeline({ inputs: androids, spans, output: androidOut, width: androidWidth, height, font });
     const browserOk = renderTimeline({ inputs: browsers, spans, output: browserOut, width: browserWidth, height, font });
     if (!androidOk || !browserOk) {
       throw new Error(`${path.basename(directory)}: the shared timeline could not be rendered, so the recordings were not published.`);
@@ -205,7 +234,7 @@ function combineSpec(directory: string): void {
       );
     }
     const output = path.join(directory, `${path.basename(directory)}.mp4`);
-    if (!hstack(browserOut, androidOut, output, font)) {
+    if (!hstack(browserOut, androidOut, output, font, height, SEPARATOR_WIDTH)) {
       throw new Error(`${path.basename(directory)}: the combined video was not written.`);
     }
     const markers = (timing.syncMarkers ?? []).map((marker) => ({
@@ -219,8 +248,9 @@ function combineSpec(directory: string): void {
         endMs,
         height,
         leftWidth: browserWidth,
+        separatorWidth: SEPARATOR_WIDTH,
         rightWidth: androidWidth,
-        androidLagMs: android.lagMs,
+        androidLagMs: androids[0].lagMs,
         markers,
       }, null, 2)}\n`,
     );

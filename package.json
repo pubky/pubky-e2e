@@ -11,6 +11,7 @@
     "videos:combine": "tsx scripts/combine-videos.ts",
     "videos:check": "tsx scripts/check-combined-videos.ts",
     "videos:align": "tsx scripts/check-video-sync.ts",
+    "test": "node --import tsx --test test/unit/*.test.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
   },
@@ -23,6 +24,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
+    "@synonymdev/pubky": "^0.20.0",
     "@types/node": "^22.19.1",
     "@wdio/appium-service": "^9.18.1",
     "@wdio/cli": "^9.18.2",

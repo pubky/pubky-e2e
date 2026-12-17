@@ -96,32 +96,14 @@ jobs:
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
           echo "Resolved $KIND \`$REF\` to \`$SHA\`. Release \`$RELEASE_TAG\`." >> "$GITHUB_STEP_SUMMARY"
-          if release_json="$(gh release view "$RELEASE_TAG" --json assets,body 2>/dev/null)" \
-            && printf '%s' "$release_json" | jq -e 'any(.assets[]?; .name == "bitkit_e2e.apk")' >/dev/null; then
-            recorded_sha="$(printf '%s' "$release_json" | jq -r '
-              (.body // "")
-              | gsub("\r"; "")
-              | split("\n")
-              | (
-                  first(.[] | capture("^Bitkit-Commit:[ \\t]*`?(?<sha>[0-9a-fA-F]{40})`?[ \\t]*$")?)
-                  // first(.[] | capture("^Regtest debug APK for synonymdev/bitkit-android `[^`]+` \\(`(?<sha>[0-9a-fA-F]{40})`\\)\\.?[ \\t]*$")?)
-                  // {sha: ""}
-                ).sha
-              | ascii_downcase
-            ')"
-            if [ "$recorded_sha" = "$SHA" ]; then
-              if [ "$prerelease" = "true" ]; then
-                gh release edit "$RELEASE_TAG" --prerelease --latest=false
-              fi
-              echo "build=false" >> "$GITHUB_OUTPUT"
-              echo "Release \`$RELEASE_TAG\` already has \`bitkit_e2e.apk\` built from \`$SHA\`. Skipping the build." >> "$GITHUB_STEP_SUMMARY"
-            elif [ -n "$recorded_sha" ]; then
-              echo "build=true" >> "$GITHUB_OUTPUT"
-              echo "Release \`$RELEASE_TAG\` has \`bitkit_e2e.apk\` built from \`$recorded_sha\`, but $KIND \`$REF\` now points at \`$SHA\`. Rebuilding." >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "build=true" >> "$GITHUB_OUTPUT"
-              echo "Release \`$RELEASE_TAG\` has \`bitkit_e2e.apk\`, but no Bitkit commit was found in its release notes. Rebuilding for \`$SHA\`." >> "$GITHUB_STEP_SUMMARY"
+          if gh release view "$RELEASE_TAG" --json assets,body 2>/dev/null \
+            | jq -e --arg needle "(\`$SHA\`)" \
+              'any(.assets[]?; .name == "bitkit_e2e.apk") and ((.body // "") | contains($needle))' >/dev/null; then
+            if [ "$prerelease" = "true" ] && [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
+              gh release edit "$RELEASE_TAG" --prerelease --latest=false
             fi
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "Release \`$RELEASE_TAG\` already has \`bitkit_e2e.apk\` for \`$SHA\`. Skipping the build." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "build=true" >> "$GITHUB_OUTPUT"
             echo "Building synonymdev/bitkit-android \`$SHA\` and publishing \`$RELEASE_TAG\`." >> "$GITHUB_STEP_SUMMARY"
@@ -188,7 +170,7 @@ jobs:
         run: ./gradlew :app:assembleDevDebug
 
       - name: Publish the APK
-        if: steps.plan.outputs.build == 'true'
+        if: steps.plan.outputs.build == 'true' && github.event_name != 'pull_request'
         env:
           BITKIT_TAG: ${{ steps.plan.outputs.bitkit_tag }}
           BITKIT_SHA: ${{ steps.plan.outputs.bitkit_sha }}
@@ -211,8 +193,6 @@ jobs:
           fi
           notes="$(cat <<EOF
           Regtest debug APK for synonymdev/bitkit-android \`$BITKIT_TAG\` (\`$sha\`).
-
-          Bitkit-Commit: $sha
 
           Built with \`E2E=true\` and \`E2E_BACKEND=network\`:
 

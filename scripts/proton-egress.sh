@@ -6,17 +6,21 @@
 set -euo pipefail
 
 if [ -z "${PROTONVPN_WG_CONFIG:-}" ]; then
-  echo "PROTONVPN_WG_CONFIG is not set. Skipping the Proton tunnel. seller-listing-bitkit will be skipped."
-  echo "::warning::PROTONVPN_WG_CONFIG is not set. seller-listing-bitkit will be skipped."
+  if [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    echo "PROTONVPN_WG_CONFIG is not set on CI. Failing instead of silently skipping marketplace-sell-buy-bitkit." >&2
+    exit 1
+  fi
+  echo "PROTONVPN_WG_CONFIG is not set. Skipping the Proton tunnel locally."
+  echo "::warning::PROTONVPN_WG_CONFIG is not set. marketplace-sell-buy-bitkit will be skipped."
   if [ -n "${GITHUB_ENV:-}" ]; then
-    echo "SELLER_SKIP_REASON=PROTONVPN_WG_CONFIG is not set, so seller-listing-bitkit is skipped." >> "$GITHUB_ENV"
+    echo "SELLER_SKIP_REASON=PROTONVPN_WG_CONFIG is not set, so marketplace-sell-buy-bitkit is skipped." >> "$GITHUB_ENV"
   fi
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
     echo "enabled=false" >> "$GITHUB_OUTPUT"
   fi
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "## Proton egress" >> "$GITHUB_STEP_SUMMARY"
-    echo "PROTONVPN_WG_CONFIG is not set. seller-listing-bitkit is skipped." >> "$GITHUB_STEP_SUMMARY"
+    echo "PROTONVPN_WG_CONFIG is not set. marketplace-sell-buy-bitkit is skipped." >> "$GITHUB_STEP_SUMMARY"
   fi
   mkdir -p artifacts/diagnostics
   printf '%s\n' 'Proton tunnel: skipped because PROTONVPN_WG_CONFIG is unset.' > artifacts/diagnostics/proton.txt
@@ -134,10 +138,16 @@ for host in ifconfig.co staging.pubky.app; do
 done
 
 set +e
-geo_http="$(curl -sS --max-time 25 -o /tmp/geo-country.txt -w '%{http_code}' https://ifconfig.co/country-iso 2>/tmp/geo-err.txt)"
+geo_http="$(curl -4 -sS --max-time 25 -o /tmp/geo-country.txt -w '%{http_code}' https://ifconfig.co/country-iso 2>/tmp/geo-err.txt)"
 geo_status=$?
 set -e
-echo "Geolocation curl exit ${geo_status}, HTTP ${geo_http:-none}."
+geo_curl_country="$(tr -d '\r\n ' < /tmp/geo-country.txt 2>/dev/null || true)"
+if printf '%s' "$geo_curl_country" | grep -Eq '^[A-Za-z]{2}$'; then
+  geo_curl_country="$(printf '%s' "$geo_curl_country" | tr '[:lower:]' '[:upper:]')"
+else
+  geo_curl_country="unread"
+fi
+echo "Geolocation curl exit ${geo_status}, HTTP ${geo_http:-none}, country ${geo_curl_country} (IPv4 via ifconfig.co)."
 if [ -s /tmp/geo-err.txt ]; then
   sed -E 's/[0-9]{1,3}(\.[0-9]{1,3}){3}/[ip]/g' /tmp/geo-err.txt
 fi

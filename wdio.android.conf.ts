@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { redact } from './src/lib/env';
+import { scrubBitkitLog } from './src/device/bitkit-log';
+import { redactDeviceXml } from './src/lib/env';
 import { beginRecording, startAndroidRecording, stopAndroidRecording } from './src/lib/videos';
 
 const appiumPort = Number(process.env.APPIUM_PORT ?? '4723');
@@ -18,7 +19,6 @@ export const config: WebdriverIO.Config = {
   port: appiumPort,
   specs: [[
     './test/specs/signup-sms-bitkit.e2e.ts',
-    './test/specs/seller-listing-bitkit.e2e.ts',
     './test/specs/marketplace-sell-buy-bitkit.e2e.ts',
   ].filter((spec) => fs.existsSync(path.join(__dirname, spec)))],
   exclude: [],
@@ -58,9 +58,10 @@ export const config: WebdriverIO.Config = {
   reporters: ['spec'],
   mochaOpts: {
     ui: 'bdd',
-    timeout: 30 * 60 * 1000,
+    timeout: 45 * 60 * 1000,
   },
   onPrepare: () => {
+    fs.rmSync(path.resolve('artifacts', 'active-wallet.txt'), { force: true });
     execFileSync('node', ['scripts/patch-bitkit-restore.mjs'], { stdio: 'inherit' });
   },
   before: () => {
@@ -93,7 +94,11 @@ export const config: WebdriverIO.Config = {
     }
     try {
       const source = await browser.getPageSource();
-      fs.writeFileSync(path.join(directory, `${stamp}.xml`), redact(source));
+      if (source.includes('resource-id="Word-0"')) {
+        console.warn('Device page source skipped: seed-entry screen is visible.');
+      } else {
+        fs.writeFileSync(path.join(directory, `${stamp}.xml`), redactDeviceXml(source));
+      }
     } catch (sourceError) {
       console.warn(
         `Device page source skipped: ${sourceError instanceof Error ? sourceError.message : 'unknown error'}`,
@@ -105,7 +110,7 @@ export const config: WebdriverIO.Config = {
         timeout: 30_000,
         maxBuffer: 4 * 1024 * 1024,
       });
-      fs.writeFileSync(path.join(directory, `${stamp}.logcat.txt`), redact(log));
+      fs.writeFileSync(path.join(directory, `${stamp}.logcat.txt`), scrubBitkitLog(log));
     } catch (logError) {
       console.warn(`logcat skipped: ${logError instanceof Error ? logError.message : 'unknown error'}`);
     }

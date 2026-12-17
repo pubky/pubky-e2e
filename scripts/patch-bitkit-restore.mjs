@@ -20,40 +20,22 @@ const patched = `  await browser.waitUntil(
     async () => {
       // A funded restore opens "Received Bitcoin" for a mempool receive. Dismiss it and record it.
       if (await isTestIdDisplayed('ReceivedTransactionButton')) {
-        const flagged = globalThis as { __pubkyReceivedSheetWarned?: boolean };
-        if (!flagged.__pubkyReceivedSheetWarned) {
-          flagged.__pubkyReceivedSheetWarned = true;
-          try {
-            const before = await driver.getPageSource();
-            await tap('ReceivedTransactionButton');
-            await driver.pause(600);
-            const after = await driver.getPageSource();
-            const amounts = [...before.matchAll(/text="([^"]+)"[^>]*resource-id="MoneyText"/g)]
-              .map((match) => match[1])
-              .filter((value) => value);
-            const amount = amounts.length > 0 ? amounts.join(' / ') : 'unknown';
-            const confirms = /confirms in/i.test(before) || /confirms in/i.test(after);
-            const activity = /ActivityShort|ActivitySavings/.test(before) || /ActivityShort|ActivitySavings/.test(after);
-            const looked = confirms
-              ? 'showed Confirms in'
-              : activity
-                ? 'did not show Confirms in'
-                : 'was not in the tree';
-            const line = \`Received Bitcoin sheet during restore. Amount \${amount}. Activity row \${looked}.\`;
-            console.info(\`::warning title=Received Bitcoin sheet::\${line}\`);
-            if (process.env.GITHUB_STEP_SUMMARY) {
-              require('node:fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, \`- \${line}\\n\`);
-            }
-          } catch {
-            console.info('::warning title=Received Bitcoin sheet::Received Bitcoin sheet was showing during restore.');
-          }
-        } else {
+        const warnSheet = (
+          globalThis as { __pubkyWarnReceivedBitcoinSheet?: (amount?: string, looked?: string) => void }
+        ).__pubkyWarnReceivedBitcoinSheet;
+        try {
+          const amount = await elementById('MoneyText').getText().catch(() => 'unknown');
           await tap('ReceivedTransactionButton');
+          await driver.pause(600);
+          const hasActivity = await isTestIdDisplayed('ActivityShort-0');
+          warnSheet?.(amount || 'unknown', hasActivity ? 'present' : 'not visible');
+        } catch {
+          console.info('::warning title=Received Bitcoin sheet::Received Bitcoin sheet was showing during restore.');
         }
       }
       return (await isTestIdDisplayed('TotalBalance-primary')) || (await isMoveToSparkShown());
     },
-    { timeout: 90_000, timeoutMsg: 'Wallet home did not show after restore' }
+    { timeout: 300_000, timeoutMsg: 'Wallet home did not show after restore' }
   );`;
 
 if (!fs.existsSync(file)) {
@@ -79,7 +61,7 @@ const seedEndPatched = `  await restoreBtn.click();
   await waitForSetupWalletScreenFinish();`;
 
 let source = fs.readFileSync(file, 'utf8');
-if (source.includes('Received Bitcoin sheet during restore. Amount')) {
+if (source.includes('__pubkyWarnReceivedBitcoinSheet')) {
   console.log('Bitkit restore sheet patch already applied.');
 } else if (source.includes(previous)) {
   source = source.replace(previous, patched);
@@ -99,6 +81,46 @@ if (source.includes('__pubkySeedRedaction')) {
   console.log('Bitkit seed redaction patch applied.');
 } else {
   console.error('Bitkit seed redaction patch could not find the seed entry.');
+  process.exit(1);
+}
+
+const getStartedOriginal = `  // Wait for Get Started
+  const getStarted = await elementById('GetStartedButton');
+  await getStarted.waitForDisplayed({ timeout: 180000 });
+  await tap('GetStartedButton');`;
+
+const getStartedPatched = `  // Final policy: fail fast on Bitkit's restore error screen (WalletRestoreErrorView / "SPENDING BALANCE ERROR" / TryAgainButton)
+  // and record it as a Bitkit finding. Never tap Try Again (no interaction retries).
+  let restoreErrorVisible = false;
+  await browser.waitUntil(
+    async () => {
+      if (await isTestIdDisplayed('GetStartedButton')) return true;
+      if (await isTestIdDisplayed('TryAgainButton')) {
+        restoreErrorVisible = true;
+        return true;
+      }
+      return false;
+    },
+    {
+      timeout: 300_000,
+      interval: 500,
+      timeoutMsg: 'element ("android=new UiSelector().resourceId("GetStartedButton")") still not displayed after 300000ms',
+    },
+  );
+  if (restoreErrorVisible) {
+    throw new Error(
+      'Bitkit wallet restore failed: WalletRestoreErrorView ("SPENDING BALANCE ERROR") with TryAgainButton appeared while waiting for GetStartedButton.',
+    );
+  }
+  await tap('GetStartedButton');`;
+
+if (source.includes('WalletRestoreErrorView')) {
+  console.log('Bitkit restore fail-fast patch already applied.');
+} else if (source.includes(getStartedOriginal)) {
+  source = source.replace(getStartedOriginal, getStartedPatched);
+  console.log('Bitkit restore fail-fast patch applied.');
+} else {
+  console.error('Bitkit restore patch could not find the GetStartedButton wait.');
   process.exit(1);
 }
 

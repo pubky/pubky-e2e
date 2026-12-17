@@ -4,11 +4,10 @@ import path from 'node:path';
 
 /**
  * Puts the browser and Bitkit recordings on one wall clock.
- * A cut removes that same interval from both halves. Screenrecord's file is often
- * shorter than the time from the start call to the stop call; the missing time is
- * at the start, so the Android track is anchored to the moment it stops.
- * A hole later in the file (screenrecord dropping frames while Bitkit restarts)
- * is held as the last frame, so the frames after the hole stay on the wall clock.
+ * A cut removes that same interval from both halves. VFR recordings (screenrecord
+ * and Playwright webm) stop emitting frames whenever the screen goes static at the
+ * end of a test, so a shorter file is anchored to startedAtMs and its final frame
+ * is held across the static tail by tpad=stop_mode=clone.
  */
 
 export type WallCut = { startMs: number; endMs: number; label: string };
@@ -76,7 +75,11 @@ export function probeSize(file: string): { width: number; height: number } | und
   return { width: Number(match[1]), height: Number(match[2]) };
 }
 
-/** Missing file time is treated as a late first frame, because that is what the seller video showed. */
+/**
+ * Anchors a recording to startedAtMs. VFR recordings stop writing frames when the
+ * screen goes static at the end of a test, so shorter files keep startMs = startedAtMs
+ * and let renderTimeline's tpad=stop_mode=clone hold the last frame through endedAtMs.
+ */
 export function anchorSource(source: MediaSource, mediaMs: number): Anchored {
   const started = source.startedAtMs;
   const ended = source.endedAtMs;
@@ -87,8 +90,7 @@ export function anchorSource(source: MediaSource, mediaMs: number): Anchored {
   if (mediaMs + 500 >= wallMs) {
     return { ...source, startMs: started, endMs: ended, mediaMs, lagMs: 0, stretch: wallMs / mediaMs };
   }
-  const startMs = ended - mediaMs;
-  return { ...source, startMs, endMs: ended, mediaMs, lagMs: startMs - started, stretch: 1 };
+  return { ...source, startMs: started, endMs: ended, mediaMs, lagMs: 0, stretch: 1 };
 }
 
 export function mergeCuts(cuts: WallCut[]): WallCut[] {
@@ -169,33 +171,49 @@ type Piece =
   | { kind: 'card'; duration: number; label: string }
   | { kind: 'media'; input: number; start: number; end: number; wallStartMs: number; caption?: string };
 
-function fillSpan(span: Span, tracks: Anchored[]): Piece[] {
+export function fillSpan(span: Span, tracks: Anchored[]): Piece[] {
   if (span.kind === 'card') return [{ kind: 'card', duration: 1, label: span.label }];
-  const pieces: Piece[] = [];
-  let cursor = span.startMs;
   const covering = tracks
     .map((track, input) => ({ track, input }))
-    .filter(({ track }) => track.endMs > span.startMs && track.startMs < span.endMs)
-    .sort((left, right) => left.track.startMs - right.track.startMs);
-  for (const { track, input } of covering) {
-    const from = Math.max(span.startMs, track.startMs);
-    const to = Math.min(span.endMs, track.endMs);
-    if (from > cursor + 40) pieces.push({ kind: 'blank', duration: (from - cursor) / 1000, wallStartMs: cursor, caption: track.label });
-    if (to > from + 40) {
-      // setpts stretches the file onto [track.startMs, track.endMs] before trim.
-      pieces.push({
-        kind: 'media',
-        input,
-        start: (from - track.startMs) / 1000,
-        end: (to - track.startMs) / 1000,
-        wallStartMs: from,
-        caption: track.label,
-      });
-    }
-    cursor = Math.max(cursor, to);
+    .filter(({ track }) => track.endMs > span.startMs && track.startMs < span.endMs);
+  const points = new Set<number>([span.startMs, span.endMs]);
+  for (const { track } of covering) {
+    if (track.startMs > span.startMs && track.startMs < span.endMs) points.add(track.startMs);
+    if (track.endMs > span.startMs && track.endMs < span.endMs) points.add(track.endMs);
   }
-  if (span.endMs > cursor + 40) {
-    pieces.push({ kind: 'blank', duration: (span.endMs - cursor) / 1000, wallStartMs: cursor });
+  const boundaries = [...points].sort((left, right) => left - right);
+  const segments: { from: number; to: number; active?: { track: Anchored; input: number } }[] = [];
+  for (let index = 0; index < boundaries.length - 1; index += 1) {
+    const from = boundaries[index];
+    const to = boundaries[index + 1];
+    if (to <= from) continue;
+    const mid = (from + to) / 2;
+    const active = covering
+      .filter(({ track }) => track.startMs <= mid && track.endMs >= mid)
+      .sort((left, right) => right.track.startMs - left.track.startMs || right.input - left.input)[0];
+    const previous = segments[segments.length - 1];
+    if (previous && previous.active?.input === active?.input) {
+      previous.to = to;
+      continue;
+    }
+    segments.push({ from, to, active });
+  }
+  const pieces: Piece[] = [];
+  for (const { from, to, active } of segments) {
+    if (to - from <= 40) continue;
+    if (!active) {
+      pieces.push({ kind: 'blank', duration: (to - from) / 1000, wallStartMs: from });
+      continue;
+    }
+    // setpts stretches the file onto [track.startMs, track.endMs] before trim.
+    pieces.push({
+      kind: 'media',
+      input: active.input,
+      start: (from - active.track.startMs) / 1000,
+      end: (to - active.track.startMs) / 1000,
+      wallStartMs: from,
+      caption: active.track.label,
+    });
   }
   return pieces;
 }
@@ -245,14 +263,13 @@ export function renderTimeline(options: {
     const label = `[p${index}]`;
     concat.push(label);
     if (piece.kind === 'blank' || piece.kind === 'card') {
-      const text = piece.kind === 'card' ? piece.label : piece.caption ?? '';
       const epoch = piece.kind === 'blank' ? piece.wallStartMs / 1000 : 0;
-      const drawn = piece.kind === 'blank' ? clockFilter(options.font, epoch, text) : '';
-      const title = text && options.font
-        ? `,drawtext=fontfile='${ffmpegText(options.font)}':text='${ffmpegText(text)}':x=(w-text_w)/2:y=(h-text_h)/2:fontsize=32:fontcolor=white`
+      const drawn = piece.kind === 'blank' ? clockFilter(options.font, epoch, piece.caption) : '';
+      const title = piece.kind === 'card' && piece.label && options.font
+        ? `,drawtext=fontfile='${ffmpegText(options.font)}':text='${ffmpegText(piece.label)}':x=(w-text_w)/2:y=(h-text_h)/2:fontsize=32:fontcolor=white`
         : '';
       chains.push(
-        `color=c=0x111111:s=${options.width}x${options.height}:d=${piece.duration.toFixed(3)}:r=30,format=yuv420p${title}${drawn}${label}`,
+        `color=c=0x111111:s=${options.width}x${options.height}:d=${piece.duration.toFixed(3)}:r=15,format=yuv420p${title}${drawn}${label}`,
       );
       return;
     }
@@ -263,7 +280,7 @@ export function renderTimeline(options: {
     // trim ends at the last frame it is given. A timestamp hole before that end used to
     // shorten the piece and slide every later frame forward. Pad back out to the wall-clock length.
     chains.push(
-      `[i${piece.input}x${slot}]trim=start=${piece.start.toFixed(3)}:end=${piece.end.toFixed(3)},setpts=PTS-STARTPTS,fps=30,tpad=stop_mode=clone:stop_duration=${duration},trim=duration=${duration},scale=${options.width}:${options.height}:force_original_aspect_ratio=decrease,pad=${options.width}:${options.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p${drawn}${label}`,
+      `[i${piece.input}x${slot}]trim=start=${piece.start.toFixed(3)}:end=${piece.end.toFixed(3)},setpts=PTS-STARTPTS,fps=15,tpad=stop_mode=clone:stop_duration=${duration},trim=duration=${duration},scale=${options.width}:${options.height}:force_original_aspect_ratio=decrease,pad=${options.width}:${options.height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p${drawn}${label}`,
     );
   });
   chains.push(`${concat.join('')}concat=n=${concat.length}:v=1:a=0[v]`);
@@ -274,6 +291,7 @@ export function renderTimeline(options: {
     '-map', '[v]',
     '-an',
     '-c:v', 'libx264',
+    '-preset', 'ultrafast',
     '-pix_fmt', 'yuv420p',
     '-movflags', '+faststart',
     options.output,
