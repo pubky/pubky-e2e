@@ -1,6 +1,10 @@
 name: E2E Android
 
 on:
+  workflow_run:
+    workflows: ["Bitkit regtest APK"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       bitkit_version:
@@ -33,6 +37,7 @@ permissions:
 jobs:
   checks:
     name: Lint & typecheck
+    if: github.event_name != 'workflow_run'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -64,6 +69,9 @@ jobs:
         run: npx tsc --noEmit -p tsconfig.wdio.json
 
   e2e-android:
+    if: >-
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'success')
     # One run at a time. Restoring the same seed on two devices at once corrupts its VSS backup.
     concurrency:
       group: e2e-android-bitkit-seeds
