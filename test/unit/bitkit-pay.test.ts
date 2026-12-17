@@ -27,10 +27,18 @@ import {
   writePaykitLatencyReport,
 } from '../../src/lib/paykit-latency';
 import {
+  clearEmittedBitkitDiagnostics,
+  filterFallbackLogcat,
+  logBitkitDiagnosticLines,
+  scrubBitkitLog,
+} from '../../src/device/bitkit-log';
+import {
+  extractBitkitDiagnosticLines,
   filterPaykitLogcat,
   parseDurationMs,
   parseLogcatTimestampMs,
   parsePaykitLogcatFindings,
+  redactBitkitDiagnosticLine,
   scrubPaykitLogcat,
 } from '../../src/lib/paykit-logcat';
 import { redactShopRequestPath } from '../../src/lib/paykit-trace';
@@ -226,6 +234,149 @@ describe('paykit-logcat', () => {
       'https://staging.pubky.app/shop-embed/api/marketplace/zaq1st6ezgsubtpmekrq4ju51nz4fph1mo94yr1uh1jmhbqdqppo/cart?token=secret',
     );
     assert.equal(out, 'staging.pubky.app/shop-embed/api/marketplace/[REDACTED:PUBKEY]/cart');
+  });
+
+  it('extracts restore-timeout, KeepContactPaymentsOnUseCase, and restore-pending lines with 8-char pubkey prefixes', () => {
+    const fullPubkey = 'zaq1st6ezgsubtpmekrq4ju51nz4fph1mo94yr1uh1jmhbqdqppo';
+    const raw = [
+      '12-15 17:17:10.001 I APP : 2026-12-15 17:17:10.000 INFO [BackupRepo.kt:120] Full restore starting',
+      "12-15 17:17:20.111 I APP : 2026-12-15 17:17:20.110 INFO [LightningRepo.kt:355] Waiting for node to run before executing 'revealReceiveAddresses'",
+      '12-15 17:17:34.123 W APP : 2026-12-15 17:17:34.122 WARN [WalletViewModel.kt:412] waitForRestoreIfNeeded timeout, proceeding anyway',
+      `12-15 17:17:34.600 I KeepContactPaymentsOnUseCase: Turning private payments on for the current profile pubkey=${fullPubkey}`,
+      `12-15 17:17:34.706 W APP : 2026-12-15 17:17:34.705 WARN [KeepContactPaymentsOnUseCase.kt:82] Failed to turn public payments on [WalletBackupRestorePendingError='Wallet backup restoration is incomplete. Retry the restore before continuing.'] peer=pubky${fullPubkey}`,
+      '12-15 17:17:34.707 W APP : at to.bitkit.data.keychain.WalletRestoreStateKt.requireWalletRestoreComplete(WalletRestoreState.kt:11)',
+      '12-15 17:17:35.000 I KeepContactPaymentsOnUseCase: mnemonic=abandon ability able',
+    ].join('\n');
+
+    const filtered = filterPaykitLogcat(scrubPaykitLogcat(raw));
+    assert.ok(filtered.includes('waitForRestoreIfNeeded timeout'));
+    assert.ok(filtered.includes('KeepContactPaymentsOnUseCase'));
+    assert.ok(filtered.includes('WalletBackupRestorePendingError'));
+    assert.ok(filtered.includes('WalletRestoreState'));
+
+    const lines = extractBitkitDiagnosticLines(raw);
+    assert.equal(lines.length, 6);
+    assert.equal(lines[0].level, 'STEP');
+    assert.equal(lines[0].timestamp, '12-15 17:17:10.001');
+    assert.equal(lines[2].level, 'WARN');
+    assert.ok(lines[2].message.includes('waitForRestoreIfNeeded timeout, proceeding anyway'));
+    assert.equal(lines[3].level, 'STEP');
+    assert.ok(lines[3].message.includes('pubkey=zaq1st6e…'));
+    assert.ok(!lines[3].message.includes(fullPubkey));
+    assert.equal(lines[4].level, 'WARN');
+    assert.ok(lines[4].message.includes('Failed to turn public payments on'));
+    assert.ok(lines[4].message.includes('WalletBackupRestorePendingError'));
+    assert.ok(lines[4].message.includes('peer=pubkyzaq1st6e…'));
+    assert.ok(!lines[4].message.includes(fullPubkey));
+    assert.equal(lines.some((entry) => entry.message.includes('abandon')), false);
+  });
+
+  it('matches widened restore-timeout, restore-failure, and non-revealReceiveAddresses node-wait lines', () => {
+    const raw = [
+      "12-15 17:17:15.000 I APP : Waiting for node to run before executing 'syncWallets'",
+      '12-15 17:17:20.000 I APP : Full restore completed',
+      '12-15 17:17:25.000 E APP : Full restore failed: timeout',
+      '12-15 17:17:26.000 E APP : Restore failed for WALLET',
+      '12-15 17:17:27.000 E APP : WalletRestoreError: spending balance unavailable',
+      '12-15 17:17:28.000 W APP : Wallet backup restoration is incomplete. Retry the restore before continuing.',
+    ].join('\n');
+
+    const lines = extractBitkitDiagnosticLines(raw);
+    assert.equal(lines.length, 6);
+    assert.equal(lines[0].level, 'STEP');
+    assert.equal(lines[1].level, 'STEP');
+    assert.equal(lines[2].level, 'WARN');
+    assert.equal(lines[3].level, 'WARN');
+    assert.equal(lines[4].level, 'WARN');
+    assert.equal(lines[5].level, 'WARN');
+  });
+
+  it('redacts invoices, bech32 addresses, multi-word seeds, secrets, and xprv before bare pubkey prefixing while preserving Kotlin identifiers', () => {
+    const upperPubkey = 'ZAQ1ST6EZGSUBTPMEKRQ4JU51NZ4FPH1MO94YR1UH1JMHBQDQPPO';
+    const address52 = 'bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el0000000000';
+    const invoice52 = 'lnbc1500n1pj9x7pp5qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq';
+    const xprv = 'xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi';
+
+    const addrLine = redactBitkitDiagnosticLine(`12-15 17:17:00.000 I APP : addr ${address52}`);
+    assert.ok(addrLine.includes('[REDACTED:ADDRESS]'));
+    assert.ok(!addrLine.includes('bc1q8c6f'));
+
+    const invLine = redactBitkitDiagnosticLine(`12-15 17:17:01.000 I APP : inv ${invoice52}`);
+    assert.ok(invLine.includes('[REDACTED:INVOICE]'));
+    assert.ok(!invLine.includes('lnbc1500'));
+
+    const seedLine = redactBitkitDiagnosticLine('12-15 17:17:02.000 I APP : seed=abandon ability able about above absent');
+    assert.ok(seedLine.includes('seed=[REDACTED:SEED]'));
+    assert.ok(!seedLine.includes('ability'));
+    assert.ok(!seedLine.includes('absent'));
+
+    const secretLine = redactBitkitDiagnosticLine(`12-15 17:17:03.000 I APP : secret=topsecretvalue ${xprv} ${upperPubkey}`);
+    assert.ok(secretLine.includes('secret=[REDACTED:SECRET]'));
+    assert.ok(!secretLine.includes('topsecretvalue'));
+    assert.ok(secretLine.includes('[REDACTED:XPRV]'));
+    assert.ok(!secretLine.includes('xprv9s21'));
+    assert.ok(secretLine.includes('ZAQ1ST6E…'));
+    assert.ok(!secretLine.includes(upperPubkey));
+
+    const kotlinId = 'presentNextIncomingPaykitPaymentRequestHandlerWithRetry';
+    assert.ok(scrubBitkitLog(`I AppViewModel: ${kotlinId}`).includes(kotlinId));
+    assert.ok(scrubPaykitLogcat(`seed=abandon ability able about`).includes('seed=[REDACTED:SEED]'));
+    assert.ok(!scrubPaykitLogcat(`seed=abandon ability able about`).includes('ability'));
+  });
+
+  it('deduplicates emitted diagnostics until cleared, and writes CI warnings and step summary for WARN lines', () => {
+    clearEmittedBitkitDiagnostics();
+    const tmpSummary = path.join(os.tmpdir(), `bitkit-diag-summary-${process.pid}.md`);
+    const prevSummary = process.env.GITHUB_STEP_SUMMARY;
+    const prevLog = console.log;
+    const logged: string[] = [];
+    process.env.GITHUB_STEP_SUMMARY = tmpSummary;
+    console.log = (...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    };
+    try {
+      const sample = [
+        '12-15 17:17:34.123 W APP : waitForRestoreIfNeeded timeout, proceeding anyway',
+        'at to.bitkit.data.keychain.WalletRestoreStateKt.requireWalletRestoreComplete(WalletRestoreState.kt:11)',
+      ].join('\n');
+
+      const first = logBitkitDiagnosticLines('seller restore-ok', sample);
+      assert.equal(first.length, 2);
+      assert.ok(logged.some((line) => line.includes('STEP WARN seller restore-ok: bitkit-logcat')));
+      assert.ok(logged.some((line) => line.startsWith('::warning title=Bitkit diagnostic (seller restore-ok)::')));
+
+      const duplicate = logBitkitDiagnosticLines('buyer restore-ok', sample);
+      assert.equal(duplicate.length, 0);
+
+      clearEmittedBitkitDiagnostics();
+      const afterClear = logBitkitDiagnosticLines('buyer restore-ok', sample);
+      assert.equal(afterClear.length, 2);
+
+      const summaryText = fs.readFileSync(tmpSummary, 'utf8');
+      assert.ok(summaryText.includes('Bitkit diagnostic (seller restore-ok):'));
+      assert.ok(summaryText.includes('Bitkit diagnostic (buyer restore-ok):'));
+    } finally {
+      console.log = prevLog;
+      if (prevSummary === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+      else process.env.GITHUB_STEP_SUMMARY = prevSummary;
+      fs.rmSync(tmpSummary, { force: true });
+      clearEmittedBitkitDiagnostics();
+    }
+  });
+
+  it('preserves Bitkit tags and crash lines in fallback logcat without requiring to.bitkit.dev in the line', () => {
+    const raw = [
+      '12-15 17:17:10.001 D SurfaceFlinger: unrelated display frame',
+      '12-15 17:17:11.000 W APP : waitForRestoreIfNeeded timeout, proceeding anyway',
+      '12-15 17:17:12.000 E AndroidRuntime: FATAL EXCEPTION: main',
+      '12-15 17:17:13.000 I KeepContactPaymentsOnUseCase: Turning private payments on',
+    ].join('\n');
+
+    const filtered = filterFallbackLogcat(raw);
+    assert.ok(!filtered.includes('SurfaceFlinger'));
+    assert.ok(filtered.includes('waitForRestoreIfNeeded timeout'));
+    assert.ok(filtered.includes('FATAL EXCEPTION'));
+    assert.ok(filtered.includes('KeepContactPaymentsOnUseCase'));
   });
 });
 

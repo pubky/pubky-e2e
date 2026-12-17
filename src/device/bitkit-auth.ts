@@ -191,7 +191,7 @@ function rememberAuthorizeTap(): void {
     recorded: false,
     webWasWaiting: webStillWaiting(pathname),
   };
-  clearBitkitLogcat();
+  clearBitkitLogcat(`${pendingJourney} auth`);
 }
 
 function commitAuthDuration(elapsedMs: number): void {

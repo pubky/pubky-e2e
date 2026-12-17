@@ -20,13 +20,90 @@ export type PaykitLogcatFindings = {
   paykitOpQueueSummary: PaykitOpQueueStats[];
 };
 
+export type BitkitDiagnosticLine = {
+  level: 'STEP' | 'WARN';
+  timestamp?: string;
+  message: string;
+};
+
+export const BITKIT_RESTORE_TIMEOUT_PATTERN =
+  /waitForRestoreIfNeeded\s+timeout|Waiting for node to run before executing\b|Full restore (?:starting|completed|failed)|Restore (?:success for:\s*['"]?WALLET['"]?|failed)|WalletRestoreError|Wallet backup restoration is incomplete/i;
+
+export const BITKIT_RESTORE_PENDING_PATTERN =
+  /WalletRestoreState|WalletBackupRestorePendingError|requireWalletRestoreComplete/i;
+
+export const BITKIT_KEEP_PAYMENTS_PATTERN =
+  /KeepContactPaymentsOnUseCase|Turning (?:private|public) payments on|Failed to turn (?:private|public) payments on|Profile has no private payment access/i;
+
+export const BITKIT_DIAGNOSTIC_WARN_PATTERN =
+  /waitForRestoreIfNeeded\s+timeout|Failed to turn (?:private|public) payments on|WalletBackupRestorePendingError|WalletRestoreError|Full restore failed|Restore failed|Wallet backup restoration is incomplete/i;
+
+export function isBitkitDiagnosticLine(line: string): boolean {
+  return (
+    BITKIT_RESTORE_TIMEOUT_PATTERN.test(line)
+    || BITKIT_RESTORE_PENDING_PATTERN.test(line)
+    || BITKIT_KEEP_PAYMENTS_PATTERN.test(line)
+  );
+}
+
+const SENSITIVE_DROP_LINE = /\b(privatekey|presharedkey|mnemonic|seed\s+phrase)\b/i;
+const BARE_ZBASE32_PUBKEY =
+  /\b(?=[ybndrfg8ejkmcpqxot1uwisza345h769]*[13456789])([ybndrfg8ejkmcpqxot1uwisza345h769]{8})[ybndrfg8ejkmcpqxot1uwisza345h769]{44}\b/gi;
+const LONG_TOKEN_PATTERN = /\b(?=[A-Za-z0-9+/]*[0-9+/])[A-Za-z0-9+/]{38,}={0,2}(?![A-Za-z0-9+/=])/g;
+
 const PKDNS_SPAM = /pubky::actors::pkdns|Resolving homeserver\b.*via PKARR/i;
 const FILTERED_NOISE =
   /Fee rate estimation|Fee rate cache|timer_tick_occurred|Created PSBT|OnionMessage|PeerManager/i;
 const FILTERED_KEEP =
-  /\b(?:APP|AppViewModel|PrivatePaykitRepo|PaykitSdkService|PaykitPaymentRequestRepo)\b|Paykit|PaymentRequest|payment request|resolveMs=|dispatchMs=|Finished Paykit operation|logPresentationRejection|presentation reject|isPaymentRequestPresentationBlocked|canPrepareSend|automaticPendingRequests|locallyPaidRequestIds|dismissedPreparingRequestIds|PrivateLinkPending|EndpointNotPayable|NotOpened|markPresented|allowance/i;
+  /\b(?:APP|AppViewModel|PrivatePaykitRepo|PaykitSdkService|PaykitPaymentRequestRepo|KeepContactPaymentsOnUseCase)\b|Paykit|PaymentRequest|payment request|resolveMs=|dispatchMs=|Finished Paykit operation|logPresentationRejection|presentation reject|isPaymentRequestPresentationBlocked|canPrepareSend|automaticPendingRequests|locallyPaidRequestIds|dismissedPreparingRequestIds|PrivateLinkPending|EndpointNotPayable|NotOpened|markPresented|allowance/i;
 const PRESENTATION_REJECTION =
   /logPresentationRejection|presentation\s+reject|isPaymentRequestPresentationBlocked|canPrepareSend|automaticPendingRequests|locallyPaidRequestIds|dismissedPreparingRequestIds|PrivateLinkPending|EndpointNotPayable|NotOpened|markPresented|skipping\s+(?:auto[- ]?present|incoming|payment\s+request)|blocked\s+(?:auto[- ]?present|incoming|payment\s+request|presentation)|allowance\s+updat/i;
+
+/**
+ * Redacts secrets from a single Bitkit diagnostic logcat line while shortening
+ * 52-char Pubky z-base32 pubkeys to their 8-character prefix for correlation.
+ */
+export function redactBitkitDiagnosticLine(line: string): string {
+  if (SENSITIVE_DROP_LINE.test(line)) return '';
+  return redact(line)
+    .replace(/pubkyauth:\/\/\S+/gi, '[REDACTED:pubkyauth]')
+    .replace(/\b(Bearer|Basic)\s+\S+/gi, '$1 [REDACTED]')
+    .replace(/\b(seed[=:\s]+).*$/i, '$1[REDACTED:SEED]')
+    .replace(/\b(secret[=:\s]+)\S+/gi, '$1[REDACTED:SECRET]')
+    .replace(/\b(?:xprv|tprv)[1-9A-HJ-NP-Za-km-z]{20,}\b/g, '[REDACTED:XPRV]')
+    .replace(/\b(?:lnbcrt|lntb|lnbc)[0-9a-z]{20,}\b/gi, '[REDACTED:INVOICE]')
+    .replace(/\b(?:bcrt1|tb1|bc1)[0-9a-z]{20,}\b/gi, '[REDACTED:ADDRESS]')
+    .replace(/\b(address[=:\s]+)[13mn2][1-9A-HJ-NP-Za-km-z]{25,34}\b/gi, '$1[REDACTED:ADDRESS]')
+    .replace(/\bpubky([0-9a-z]{8})[0-9a-z]{44}\b/gi, 'pubky$1…')
+    .replace(/\b(pk:|pubkey[=:\s]+|sender[=:\s]+|recipient[=:\s]+|peer[=:\s]+)([0-9a-z]{8})[0-9a-z]{44}\b/gi, '$1$2…')
+    .replace(/\/([0-9a-z]{8})[0-9a-z]{44}(?=\/|\b)/gi, '/$1…')
+    .replace(BARE_ZBASE32_PUBKEY, '$1…')
+    .replace(LONG_TOKEN_PATTERN, '[REDACTED:TOKEN]')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Extracts redacted Bitkit restore-timeout, restore-pending, and
+ * KeepContactPaymentsOnUseCase lines with their in-text timestamps for STEP/WARN logging.
+ */
+export function extractBitkitDiagnosticLines(rawLogcat: string): BitkitDiagnosticLine[] {
+  const results: BitkitDiagnosticLine[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of rawLogcat.split('\n')) {
+    if (!isBitkitDiagnosticLine(rawLine)) continue;
+    const cleaned = redactBitkitDiagnosticLine(rawLine).slice(0, 360);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    const tsMatch = /^(\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3})\b/.exec(cleaned);
+    results.push({
+      level: BITKIT_DIAGNOSTIC_WARN_PATTERN.test(cleaned) ? 'WARN' : 'STEP',
+      ...(tsMatch ? { timestamp: tsMatch[1] } : {}),
+      message: cleaned,
+    });
+  }
+  return results;
+}
 
 /**
  * Redacts secrets, pubkeys, Lightning invoices, Bitcoin addresses, seeds/mnemonics,
@@ -35,19 +112,22 @@ const PRESENTATION_REJECTION =
 export function scrubPaykitLogcat(raw: string): string {
   return redact(raw)
     .split('\n')
-    .filter((line) => !/\b(privatekey|presharedkey|mnemonic|seed\s+phrase)\b/i.test(line))
+    .filter((line) => !SENSITIVE_DROP_LINE.test(line))
     .map((line) =>
       line
         .replace(/pubkyauth:\/\/\S+/gi, '[REDACTED:pubkyauth]')
         .replace(/\b(Bearer|Basic)\s+\S+/gi, '$1 [REDACTED]')
-        .replace(/\bpubky[0-9a-z]{52}\b/gi, '[REDACTED:PUBKEY]')
-        .replace(/\b(pk:|pubkey[=:\s]+|sender[=:\s]+|recipient[=:\s]+|peer[=:\s]+)[0-9a-z]{52}\b/gi, '$1[REDACTED:PUBKEY]')
-        .replace(/\/([0-9a-z]{52})(?=\/|\b)/g, '/[REDACTED:PUBKEY]')
+        .replace(/\b(seed[=:\s]+).*$/i, '$1[REDACTED:SEED]')
+        .replace(/\b(secret[=:\s]+)\S+/gi, '$1[REDACTED:SECRET]')
+        .replace(/\b(?:xprv|tprv)[1-9A-HJ-NP-Za-km-z]{20,}\b/g, '[REDACTED:XPRV]')
         .replace(/\b(?:lnbcrt|lntb|lnbc)[0-9a-z]{20,}\b/gi, '[REDACTED:INVOICE]')
         .replace(/\b(?:bcrt1|tb1|bc1)[0-9a-z]{20,}\b/gi, '[REDACTED:ADDRESS]')
         .replace(/\b(address[=:\s]+)[13mn2][1-9A-HJ-NP-Za-km-z]{25,34}\b/gi, '$1[REDACTED:ADDRESS]')
-        .replace(/\b(seed[=:\s]+)\S+/gi, '$1[REDACTED:SEED]')
-        .replace(/\b(?=[A-Za-z0-9+/]*[0-9+/])[A-Za-z0-9+/]{38,}={0,2}(?![A-Za-z0-9+/=])/g, '[REDACTED:TOKEN]'),
+        .replace(/\bpubky[0-9a-z]{52}\b/gi, '[REDACTED:PUBKEY]')
+        .replace(/\b(pk:|pubkey[=:\s]+|sender[=:\s]+|recipient[=:\s]+|peer[=:\s]+)[0-9a-z]{52}\b/gi, '$1[REDACTED:PUBKEY]')
+        .replace(/\/([0-9a-z]{52})(?=\/|\b)/gi, '/[REDACTED:PUBKEY]')
+        .replace(BARE_ZBASE32_PUBKEY, '[REDACTED:PUBKEY]')
+        .replace(LONG_TOKEN_PATTERN, '[REDACTED:TOKEN]'),
     )
     .join('\n');
 }
@@ -64,7 +144,7 @@ export function filterPaykitLogcat(scrubbed: string): string {
       if (!trimmed) return false;
       if (PKDNS_SPAM.test(trimmed)) return false;
       if (FILTERED_NOISE.test(trimmed)) return false;
-      return FILTERED_KEEP.test(trimmed);
+      return FILTERED_KEEP.test(trimmed) || isBitkitDiagnosticLine(trimmed);
     });
   return kept.length > 0 ? `${kept.join('\n')}\n` : '';
 }

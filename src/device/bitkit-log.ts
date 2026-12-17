@@ -3,9 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { redact } from '../lib/env';
 import {
+  extractBitkitDiagnosticLines,
   filterPaykitLogcat,
+  isBitkitDiagnosticLine,
   parsePaykitLogcatFindings,
   scrubPaykitLogcat,
+  type BitkitDiagnosticLine,
   type PaykitLogcatFindings,
 } from '../lib/paykit-logcat';
 import { safeTraceLine, writePaykitTrace } from '../lib/paykit-trace';
@@ -14,12 +17,59 @@ import { noteAuthLogExcerpt } from '../lib/videos';
 const INTERESTING =
   /republish|Stopped waiting for Pubky identity republishing|Finished Paykit operation|queue=|work=|\b408\b|\b429\b|httprelay|inbox/i;
 
+const LONG_TOKEN_PATTERN = /\b(?=[A-Za-z0-9+/]*[0-9+/])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])/g;
+const LONG_TOKEN_TEST = /\b(?=[A-Za-z0-9+/]*[0-9+/])[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=])/;
+
+const BITKIT_FALLBACK_LINE =
+  /to\.bitkit\.dev|\b(?:APP|AppViewModel|PrivatePaykitRepo|PaykitSdkService|PaykitPaymentRequestRepo|KeepContactPaymentsOnUseCase|BackupRepo|LightningRepo|WalletViewModel|AndroidRuntime|FATAL EXCEPTION)\b|Bitkit|Paykit/i;
+
+const emittedDiagnosticLines = new Set<string>();
+let logcatBufferExpanded = false;
+
+/** Clears the in-memory deduplication set (called when logcat is cleared or switching wallet roles). */
+export function clearEmittedBitkitDiagnostics(): void {
+  emittedDiagnosticLines.clear();
+}
+
+/**
+ * Surfaces newly seen Bitkit restore-timeout, restore-pending, and
+ * KeepContactPaymentsOnUseCase lines as redacted STEP / STEP WARN lines with
+ * their in-text logcat timestamps (pubkeys shortened to 8-char prefixes).
+ * WARN lines also emit a GitHub Actions warning annotation and step summary bullet.
+ */
+export function logBitkitDiagnosticLines(scope: string, rawLogcat: string): BitkitDiagnosticLine[] {
+  const lines = extractBitkitDiagnosticLines(rawLogcat);
+  const emitted: BitkitDiagnosticLine[] = [];
+  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+  for (const entry of lines) {
+    if (emittedDiagnosticLines.has(entry.message)) continue;
+    emittedDiagnosticLines.add(entry.message);
+    emitted.push(entry);
+    const prefix = entry.level === 'WARN' ? `STEP WARN ${scope}: bitkit-logcat` : `STEP ${scope}: bitkit-logcat`;
+    console.log(`${prefix} ${entry.message}`);
+    if (entry.level === 'WARN') {
+      console.log(`::warning title=Bitkit diagnostic (${scope})::${entry.message}`);
+      if (summaryPath) {
+        try {
+          fs.appendFileSync(summaryPath, `- Bitkit diagnostic (${scope}): ${entry.message}\n`);
+        } catch {
+          // Non-fatal if GITHUB_STEP_SUMMARY is not writable.
+        }
+      }
+    }
+  }
+  return emitted;
+}
+
 export function scrubBitkitLog(text: string): string {
   return redact(text)
     .replace(/pubkyauth:\/\/\S+/gi, '[REDACTED:pubkyauth]')
     .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
     .replace(/\bBasic\s+\S+/gi, 'Basic [REDACTED]')
-    .replace(/\b[A-Za-z0-9+/=]{40,}\b/g, '[REDACTED:TOKEN]');
+    .replace(/\b(seed[=:\s]+).*$/gim, '$1[REDACTED:SEED]')
+    .replace(/\b(secret[=:\s]+)\S+/gi, '$1[REDACTED:SECRET]')
+    .replace(/\b(?:xprv|tprv)[1-9A-HJ-NP-Za-km-z]{20,}\b/g, '[REDACTED:XPRV]')
+    .replace(LONG_TOKEN_PATTERN, '[REDACTED:TOKEN]');
 }
 
 function scrubLogLinesForDisk(text: string): string {
@@ -33,11 +83,21 @@ function safeExcerptLine(line: string): string | undefined {
   const cleaned = scrubBitkitLog(line).replace(/\s+/g, ' ').trim().slice(0, 220);
   if (!cleaned) return undefined;
   if (/privatekey|presharedkey|mnemonic|seed phrase|authorization|pubkyauth/i.test(cleaned)) return undefined;
-  if (/[A-Za-z0-9+/=]{40,}/.test(cleaned)) return undefined;
+  if (LONG_TOKEN_TEST.test(cleaned)) return undefined;
   return cleaned;
 }
 
-function bitkitPid(): string | undefined {
+function ensureLogcatBufferSize(): void {
+  if (logcatBufferExpanded) return;
+  logcatBufferExpanded = true;
+  try {
+    execFileSync('adb', ['logcat', '-G', '16M'], { timeout: 10_000 });
+  } catch {
+    // Best-effort; some emulators or Android builds may reject -G.
+  }
+}
+
+function bitkitPids(): string[] {
   try {
     return execFileSync('adb', ['shell', 'pidof', 'to.bitkit.dev'], {
       encoding: 'utf8',
@@ -45,42 +105,67 @@ function bitkitPid(): string | undefined {
     })
       .trim()
       .split(/\s+/)
-      .find((value) => value.length > 0);
+      .filter((value) => /^\d+$/.test(value));
   } catch {
-    return undefined;
+    return [];
   }
 }
 
-/** Logcat for the to.bitkit.dev process. The buffer is whatever has not been cleared. */
-export function readBitkitLogcat(): string {
-  const pid = bitkitPid();
-  try {
-    if (pid) {
-      const text = execFileSync('adb', ['logcat', '-d', '-t', '4000', '--pid', pid], {
-        encoding: 'utf8',
-        timeout: 30_000,
-        maxBuffer: 8 * 1024 * 1024,
-      });
-      return `to.bitkit.dev pid ${pid}\n${text}`;
+export function filterFallbackLogcat(raw: string): string {
+  const lines = raw
+    .split('\n')
+    .filter((line) => BITKIT_FALLBACK_LINE.test(line) || isBitkitDiagnosticLine(line));
+  return lines.length > 0 ? `${lines.join('\n')}\n` : 'No to.bitkit.dev logcat lines were captured.\n';
+}
+
+function readLogcatForBitkit(tailLines?: number): string {
+  ensureLogcatBufferSize();
+  const tailArgs = tailLines ? ['-t', String(tailLines)] : [];
+  const maxBuffer = tailLines ? 8 * 1024 * 1024 : 32 * 1024 * 1024;
+  const pids = bitkitPids();
+  if (pids.length > 0) {
+    const sections: string[] = [];
+    for (const pid of pids) {
+      try {
+        const text = execFileSync('adb', ['logcat', '-d', ...tailArgs, '--pid', pid], {
+          encoding: 'utf8',
+          timeout: 30_000,
+          maxBuffer,
+        });
+        sections.push(`to.bitkit.dev pid ${pid}\n${text}`);
+      } catch {
+        // Fall through if --pid fails on this device.
+      }
     }
-  } catch {
-    // Fall through to a package-name filter.
+    if (sections.length > 0) return sections.join('\n');
   }
   try {
-    const raw = execFileSync('adb', ['logcat', '-d', '-t', '4000'], {
+    const raw = execFileSync('adb', ['logcat', '-d', ...tailArgs], {
       encoding: 'utf8',
       timeout: 30_000,
-      maxBuffer: 8 * 1024 * 1024,
+      maxBuffer,
     });
-    const lines = raw.split('\n').filter((line) => line.includes('to.bitkit.dev'));
-    return lines.length > 0 ? lines.join('\n') : 'No to.bitkit.dev logcat lines were captured.\n';
+    return filterFallbackLogcat(raw);
   } catch {
     return 'logcat for to.bitkit.dev could not be read.\n';
   }
 }
 
-/** Drops older lines so the next dump is the auth window. */
-export function clearBitkitLogcat(): void {
+/** Logcat tail for the to.bitkit.dev process. The buffer is whatever has not been cleared. */
+export function readBitkitLogcat(): string {
+  return readLogcatForBitkit(4000);
+}
+
+/**
+ * Flushes any unseen Bitkit diagnostic lines from the current buffer, resets deduplication,
+ * expands the logcat ring buffer to 16M (best-effort), and clears older lines so the next
+ * dump covers the upcoming window without losing lines between checkpoints.
+ */
+export function clearBitkitLogcat(scope?: string): void {
+  const flushScope = scope ? `${scope} pre-clear` : 'pre-clear';
+  logBitkitDiagnosticLines(flushScope, readFullBitkitLogcat());
+  clearEmittedBitkitDiagnostics();
+  ensureLogcatBufferSize();
   try {
     execFileSync('adb', ['logcat', '-c'], { timeout: 10_000 });
   } catch {
@@ -90,10 +175,12 @@ export function clearBitkitLogcat(): void {
 
 /**
  * Saves the auth-window logcat on every attempt and keeps a short excerpt in timing.json.
- * The excerpt is redacted and limited to relay and Paykit timing lines.
+ * The excerpt is redacted and limited to relay, Paykit timing, and Bitkit diagnostic lines.
  */
 export function saveAuthWindowLogcat(journey: string): string[] {
-  const scrubbed = scrubLogLinesForDisk(readBitkitLogcat());
+  const raw = readFullBitkitLogcat();
+  logBitkitDiagnosticLines(`${journey} auth`, raw);
+  const scrubbed = scrubLogLinesForDisk(raw);
   const directory = path.resolve('artifacts', 'device');
   fs.mkdirSync(directory, { recursive: true });
   const slug = journey.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'auth';
@@ -104,7 +191,7 @@ export function saveAuthWindowLogcat(journey: string): string[] {
     .split('\n')
     .map((line) => safeExcerptLine(line))
     .filter((line): line is string => Boolean(line))
-    .filter((line) => INTERESTING.test(line))
+    .filter((line) => INTERESTING.test(line) || isBitkitDiagnosticLine(line))
     .slice(0, 40);
   noteAuthLogExcerpt(journey, excerpt);
   console.log(
@@ -120,42 +207,23 @@ const PAYMENT_FOCUS =
 const PAYMENT_LDK = /Incremental sync of primary|Sync of Lightning wallet finished|SyncCompleted/i;
 const PAYMENT_NOISE = /Fee rate estimation|Fee rate cache|timer_tick_occurred|Created PSBT|OnionMessage|PeerManager/i;
 
-/** Full logcat buffer for to.bitkit.dev without a tail line cap (for the payment window slice). */
+/** Full logcat buffer for to.bitkit.dev without a tail line cap. */
 export function readFullBitkitLogcat(): string {
-  const pid = bitkitPid();
-  try {
-    if (pid) {
-      const text = execFileSync('adb', ['logcat', '-d', '--pid', pid], {
-        encoding: 'utf8',
-        timeout: 30_000,
-        maxBuffer: 32 * 1024 * 1024,
-      });
-      return `to.bitkit.dev pid ${pid}\n${text}`;
-    }
-  } catch {
-    // Fall through to a package-name filter.
-  }
-  try {
-    const raw = execFileSync('adb', ['logcat', '-d'], {
-      encoding: 'utf8',
-      timeout: 30_000,
-      maxBuffer: 32 * 1024 * 1024,
-    });
-    const lines = raw.split('\n').filter((line) => line.includes('to.bitkit.dev'));
-    return lines.length > 0 ? lines.join('\n') : 'No to.bitkit.dev logcat lines were captured.\n';
-  } catch {
-    return 'logcat for to.bitkit.dev could not be read.\n';
-  }
+  return readLogcatForBitkit();
 }
 
 /** Redacted Paykit, payment-request, LDK, and relay lines for one milestone window. */
 export function savePaymentWindowLogcat(label: string): string[] {
-  const raw = scrubBitkitLog(readBitkitLogcat())
+  const fullRaw = readFullBitkitLogcat();
+  logBitkitDiagnosticLines(label, fullRaw);
+  const raw = scrubBitkitLog(fullRaw)
     .split('\n')
     .map((line) => safeTraceLine(line))
-    .filter((line) => line.length > 0 && !PAYMENT_NOISE.test(line) && !/[A-Za-z0-9+/=]{40,}/.test(line));
-  const focused = raw.filter((line) => PAYMENT_FOCUS.test(line)).slice(-32);
-  const ldk = raw.filter((line) => PAYMENT_LDK.test(line) && !PAYMENT_FOCUS.test(line)).slice(0, 8);
+    .filter((line) => line.length > 0 && !PAYMENT_NOISE.test(line) && !LONG_TOKEN_TEST.test(line));
+  const focused = raw.filter((line) => PAYMENT_FOCUS.test(line) || isBitkitDiagnosticLine(line)).slice(-32);
+  const ldk = raw
+    .filter((line) => PAYMENT_LDK.test(line) && !PAYMENT_FOCUS.test(line) && !isBitkitDiagnosticLine(line))
+    .slice(0, 8);
   const lines = [...focused, ...ldk];
   writePaykitTrace(label, [`${new Date().toISOString()} ${label}`, ...lines]);
   return lines;
@@ -167,7 +235,9 @@ export function savePaymentWindowLogcat(label: string): string[] {
  * into artifacts/paykit/, and returns parsed Paykit findings for latency reporting.
  */
 export function saveFullPaymentLogcatSlice(referenceMs = Date.now()): PaykitLogcatFindings {
-  const scrubbed = scrubPaykitLogcat(readFullBitkitLogcat());
+  const fullRaw = readFullBitkitLogcat();
+  logBitkitDiagnosticLines('payment-window', fullRaw);
+  const scrubbed = scrubPaykitLogcat(fullRaw);
   const filtered = filterPaykitLogcat(scrubbed);
   const directory = path.resolve('artifacts', 'paykit');
   fs.mkdirSync(directory, { recursive: true });
