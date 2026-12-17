@@ -193,6 +193,22 @@ export function saveFullPaymentLogcatSlice(referenceMs = Date.now()): PaykitLogc
  */
 export function saveSellerPreReinstallLogcat(): SellerPreReinstallLogcatSummary {
   const capturedAtIso = new Date().toISOString();
+  const pid = bitkitPid();
+  let topActivity: string | undefined;
+  try {
+    const rawTop = execFileSync('adb', ['shell', 'dumpsys', 'activity', 'activities'], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    const resumed = rawTop
+      .split('\n')
+      .find((line) => /mResumedActivity|topResumedActivity/i.test(line));
+    if (resumed) topActivity = safeTraceLine(resumed).slice(0, 140);
+  } catch {
+    // Top activity check is best-effort.
+  }
+
   const appLogcat = readFullBitkitLogcat();
   let systemLifecycleLines = '';
   try {
@@ -221,12 +237,13 @@ export function saveSellerPreReinstallLogcat(): SellerPreReinstallLogcatSummary 
   const artifactPath = path.relative(process.cwd(), fullPath).replace(/\\/g, '/');
 
   const events = extractSellerLogcatEvents(scrubbed);
+  const span = events.firstTimestamp && events.lastTimestamp ? `, span=${events.firstTimestamp}..${events.lastTimestamp}` : '';
   console.log(
-    `STEP seller: pre-reinstall logcat saved (${events.totalLines} lines -> ${artifactPath}; ` +
+    `STEP seller: pre-reinstall logcat saved (${events.totalLines} lines${span}${pid ? `, pid=${pid}` : ''} -> ${artifactPath}; ` +
       `publicToggle=${events.turningPublicPaymentsLines.length}, ` +
       `privateToggle=${events.turningPrivatePaymentsLines.length}, ` +
       `restorePending=${events.restorePendingLines.length}, ` +
-      `foreground=${events.foregroundLifecycleLines.length})`,
+      `paykitLifecycle=${events.paykitLifecycleLines.length})`,
   );
   for (const line of events.turningPublicPaymentsLines.slice(-6)) {
     console.log(`STEP seller: pre-reinstall logcat ${line}`);
@@ -236,9 +253,13 @@ export function saveSellerPreReinstallLogcat(): SellerPreReinstallLogcatSummary 
     capturedAtIso,
     totalLines: events.totalLines,
     artifactPath,
+    ...(pid ? { bitkitPid: pid } : {}),
+    ...(topActivity ? { topActivity } : {}),
+    ...(events.firstTimestamp ? { firstTimestamp: events.firstTimestamp } : {}),
+    ...(events.lastTimestamp ? { lastTimestamp: events.lastTimestamp } : {}),
     turningPublicPaymentsLines: events.turningPublicPaymentsLines,
     turningPrivatePaymentsLines: events.turningPrivatePaymentsLines,
     restorePendingLines: events.restorePendingLines,
-    foregroundLifecycleLines: events.foregroundLifecycleLines,
+    paykitLifecycleLines: events.paykitLifecycleLines,
   };
 }

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { redactBuyDiagnosticText } from './buy-diagnostics';
+import { redact } from './env';
 
 export type PaymentConfigPathKind = 'me' | 'public';
 
@@ -9,82 +9,111 @@ export type ParsedPaymentConfigUrl = {
   sellerPrefix: string;
 };
 
+export type SafeResponseHeaders = Record<string, string>;
+
 export type PaymentConfigObservation = {
   atIso: string;
   scope: string;
+  method: string;
   kind: PaymentConfigPathKind;
   sellerPrefix: string;
   status: number;
   durationMs: number;
   fields: Record<string, unknown>;
-};
-
-export type HomeserverEndpointFile = {
-  path: string;
-  exists: boolean;
-  status: number;
-  lastModified?: string;
-  contentLength?: number;
-};
-
-export type HomeserverEndpointsSnapshot = {
-  checkedAtIso: string;
-  sellerPrefix: string;
-  directoryPath: string;
-  listStatus: number;
-  listed: boolean;
-  fileCount: number;
-  files: HomeserverEndpointFile[];
-  error?: string;
+  headers: SafeResponseHeaders;
 };
 
 export type SellerPreReinstallLogcatSummary = {
   capturedAtIso: string;
   totalLines: number;
   artifactPath: string;
+  bitkitPid?: string;
+  topActivity?: string;
+  firstTimestamp?: string;
+  lastTimestamp?: string;
   turningPublicPaymentsLines: string[];
   turningPrivatePaymentsLines: string[];
   restorePendingLines: string[];
-  foregroundLifecycleLines: string[];
+  paykitLifecycleLines: string[];
 };
 
 export type SellerReadinessCheckpointName =
   | 'after-listing-published'
   | 'before-buyer-reinstall'
+  | 'after-buyer-reinstall'
   | 'at-checkout-failure';
 
 export type SellerReadinessCheckpoint = {
   point: SellerReadinessCheckpointName;
   atIso: string;
   sellerPrefix: string;
-  publicConfig?: {
+  publicConfig: {
     status: number;
     durationMs: number;
     fields: Record<string, unknown>;
+    headers: SafeResponseHeaders;
     error?: string;
   };
-  meConfig?: {
-    status: number;
-    durationMs: number;
-    fields: Record<string, unknown>;
-    source: 'page.request' | 'embed.fetch' | 'skipped';
-    error?: string;
-  };
-  homeserverEndpoints?: HomeserverEndpointsSnapshot;
+};
+
+export type BitcoinAvailabilityFlip = {
+  flipped: boolean;
+  lastTrueAtIso?: string;
+  lastTrueSource?: string;
+  firstFalseAtIso?: string;
+  firstFalseSource?: string;
+  elapsedSeconds?: number;
 };
 
 export type SellerReadinessTimelineReport = {
-  schemaVersion: 1;
+  schemaVersion: 2;
   sellerPrefix: string;
   createdAtIso: string;
   updatedAtIso: string;
   observations: PaymentConfigObservation[];
   checkpoints: SellerReadinessCheckpoint[];
   sellerPreReinstallLogcat?: SellerPreReinstallLogcatSummary;
+  flip?: BitcoinAvailabilityFlip;
   artifactPath?: string;
 };
 
 const PAYMENT_CONFIG_PATH_REGEX = /\/v0\/sellers\/([^/?#]+)\/payment-config(?:$|\?)/i;
+
+const SAFE_HEADER_NAMES = new Set([
+  'date',
+  'cache-control',
+  'age',
+  'etag',
+  'x-request-id',
+  'cf-cache-status',
+  'x-cache',
+  'via',
+]);
+
+const SENSITIVE_KV_PATTERN =
+  /(\b(?:secret|token|auth|password|pass|seed|mnemonic|cookie|signature|macaroon|private_?key|api_?key)\s*[=:]\s*)([^\s,;'"&}\]]+)/gi;
+const PUBKY_PREFIXED_KEY = /\bpubky([0-9a-z]{8})[0-9a-z]{44}\b/g;
+const BARE_PUBKY_KEY = /(?<![0-9a-zA-Z])([0-9a-z]{8})[0-9a-z]{44}(?![0-9a-zA-Z])/g;
+const LIGHTNING_INVOICE = /\b(?:lnbc|lntb|lnbcrt)[0-9a-z]{20,}\b/gi;
+const LONG_OPAQUE_TOKEN = /(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/=_-]{64,}(?![A-Za-z0-9+/=_-])/g;
+
+/**
+ * Redacts secrets, auth links, invoices, and long opaque tokens, while shortening
+ * 52-char Pubky pubkeys to 8-char prefixes.
+ */
+export function redactDiagnosticText(raw: string, maxChars = 320): string {
+  const cleaned = redact(raw)
+    .replace(/pubkyauth:\/\/\S+/gi, '[REDACTED:pubkyauth]')
+    .replace(/\b(Basic|Bearer)\s+\S+/gi, '$1 [REDACTED]')
+    .replace(SENSITIVE_KV_PATTERN, '$1[REDACTED]')
+    .replace(LIGHTNING_INVOICE, '[REDACTED:invoice]')
+    .replace(PUBKY_PREFIXED_KEY, 'pubky$1…')
+    .replace(BARE_PUBKY_KEY, '$1…')
+    .replace(LONG_OPAQUE_TOKEN, '[REDACTED:token]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.length > maxChars ? `${cleaned.slice(0, maxChars - 1)}…` : cleaned;
+}
 
 /** Shortens a 52-char pubky (with or without 'pubky' prefix) to an 8-char prefix. */
 export function shortenPubkyPrefix(rawPubky: string | undefined): string {
@@ -94,7 +123,7 @@ export function shortenPubkyPrefix(rawPubky: string | undefined): string {
   if (/^[0-9a-z]{52}$/i.test(withoutPrefix)) {
     return `${withoutPrefix.slice(0, 8).toLowerCase()}…`;
   }
-  return redactBuyDiagnosticText(trimmed, 24);
+  return redactDiagnosticText(trimmed, 24);
 }
 
 /**
@@ -125,61 +154,137 @@ export function parsePaymentConfigUrl(
   };
 }
 
-/** Redacts any 52-char pubky inside a homeserver endpoint path to an 8-char prefix. */
-export function redactHomeserverEndpointPath(rawPath: string): string {
-  const stripped = rawPath.replace(/^pubky:\/\/(?:pubky)?[0-9a-z]{52}/i, '').trim();
-  return redactBuyDiagnosticText(stripped || rawPath, 160);
+/**
+ * Keeps only allowlisted non-sensitive cache/timing/tracing response headers
+ * (date, cache-control, age, etag, x-request-id, cf-cache-status, x-cache, via).
+ */
+export function pickSafePaymentConfigHeaders(
+  rawHeaders: Record<string, string | undefined>,
+): SafeResponseHeaders {
+  const out: SafeResponseHeaders = {};
+  for (const [key, value] of Object.entries(rawHeaders)) {
+    const lower = key.toLowerCase();
+    if (!SAFE_HEADER_NAMES.has(lower)) continue;
+    if (typeof value !== 'string' || !value.trim()) continue;
+    out[lower] = redactDiagnosticText(value, 120);
+  }
+  return out;
 }
 
+const LOGCAT_TIMESTAMP_REGEX = /^(\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3})\b/;
 const TURNING_PUBLIC_PATTERN =
   /Turning public payments on|Failed to turn public payments on|KeepContactPaymentsOnUseCase/i;
 const TURNING_PRIVATE_PATTERN = /Turning private payments on|Failed to turn private payments on/i;
 const RESTORE_PENDING_PATTERN =
   /WalletBackupRestorePendingError|waitForRestoreIfNeeded timeout|Full restore starting|Restore success for: 'WALLET'/i;
-const FOREGROUND_LIFECYCLE_PATTERN =
-  /\bonResume\b|\bonPause\b|\bonStart\b|\bonStop\b|foreground|background|ResumedActivity|TOP_RESUMED_ACTIVITY|AppViewModel.*(?:resume|foreground|background|republish)|publishEndpoint|republish/i;
+const PAYKIT_LIFECYCLE_PATTERN =
+  /\bonResume\b|\bonPause\b|\bonStart\b|\bonStop\b|ResumedActivity|TOP_RESUMED_ACTIVITY|AppViewModel|publishEndpoint|republish|Paykit|payment.config|endpoint/i;
+const LDK_NOISE_PATTERN =
+  /lightning_background_processor|timer_tick_occurred|Fee rate estimation|Fee rate cache|OnionMessage|PeerManager/i;
 
-/** Extracts redacted diagnostic lines from the seller's full pre-reinstall logcat. */
+/** Extracts redacted, noise-filtered diagnostic lines and timestamp span from seller logcat. */
 export function extractSellerLogcatEvents(rawLogcat: string): {
   totalLines: number;
+  firstTimestamp?: string;
+  lastTimestamp?: string;
   turningPublicPaymentsLines: string[];
   turningPrivatePaymentsLines: string[];
   restorePendingLines: string[];
-  foregroundLifecycleLines: string[];
+  paykitLifecycleLines: string[];
 } {
   const lines = rawLogcat.split('\n');
   const turningPublicPaymentsLines: string[] = [];
   const turningPrivatePaymentsLines: string[] = [];
   const restorePendingLines: string[] = [];
-  const foregroundLifecycleLines: string[] = [];
+  const paykitLifecycleLines: string[] = [];
+  let firstTimestamp: string | undefined;
+  let lastTimestamp: string | undefined;
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) continue;
+    const tsMatch = LOGCAT_TIMESTAMP_REGEX.exec(line);
+    if (tsMatch) {
+      if (!firstTimestamp) firstTimestamp = tsMatch[1];
+      lastTimestamp = tsMatch[1];
+    }
     if (TURNING_PUBLIC_PATTERN.test(line) && turningPublicPaymentsLines.length < 25) {
-      turningPublicPaymentsLines.push(redactBuyDiagnosticText(line, 260));
+      turningPublicPaymentsLines.push(redactDiagnosticText(line, 260));
     }
     if (TURNING_PRIVATE_PATTERN.test(line) && turningPrivatePaymentsLines.length < 25) {
-      turningPrivatePaymentsLines.push(redactBuyDiagnosticText(line, 260));
+      turningPrivatePaymentsLines.push(redactDiagnosticText(line, 260));
     }
     if (RESTORE_PENDING_PATTERN.test(line) && restorePendingLines.length < 25) {
-      restorePendingLines.push(redactBuyDiagnosticText(line, 260));
+      restorePendingLines.push(redactDiagnosticText(line, 260));
     }
-    if (FOREGROUND_LIFECYCLE_PATTERN.test(line) && foregroundLifecycleLines.length < 40) {
-      foregroundLifecycleLines.push(redactBuyDiagnosticText(line, 260));
+    if (
+      !LDK_NOISE_PATTERN.test(line) &&
+      PAYKIT_LIFECYCLE_PATTERN.test(line) &&
+      paykitLifecycleLines.length < 40
+    ) {
+      paykitLifecycleLines.push(redactDiagnosticText(line, 260));
     }
   }
 
   return {
     totalLines: lines.length,
+    ...(firstTimestamp ? { firstTimestamp } : {}),
+    ...(lastTimestamp ? { lastTimestamp } : {}),
     turningPublicPaymentsLines,
     turningPrivatePaymentsLines,
     restorePendingLines,
-    foregroundLifecycleLines,
+    paykitLifecycleLines,
   };
 }
 
-function readBoolOrStr(fields: Record<string, unknown> | undefined, keys: string[]): string {
+/**
+ * Finds the exact chronological transition where public bitcoin_available flipped
+ * from true to false across all passive observations and transition checkpoints.
+ */
+export function detectBitcoinAvailabilityFlip(
+  report: Pick<SellerReadinessTimelineReport, 'observations' | 'checkpoints'>,
+): BitcoinAvailabilityFlip {
+  const samples: Array<{ atIso: string; atMs: number; source: string; available: boolean }> = [];
+
+  for (const obs of report.observations) {
+    if (obs.kind !== 'public') continue;
+    const value = obs.fields.bitcoin_available;
+    if (typeof value !== 'boolean') continue;
+    const atMs = Date.parse(obs.atIso);
+    if (!Number.isFinite(atMs)) continue;
+    samples.push({ atIso: obs.atIso, atMs, source: `obs:${obs.scope}`, available: value });
+  }
+
+  for (const cp of report.checkpoints) {
+    const value = cp.publicConfig.fields.bitcoin_available;
+    if (typeof value !== 'boolean') continue;
+    const atMs = Date.parse(cp.atIso);
+    if (!Number.isFinite(atMs)) continue;
+    samples.push({ atIso: cp.atIso, atMs, source: `cp:${cp.point}`, available: value });
+  }
+
+  samples.sort((a, b) => a.atMs - b.atMs);
+
+  let lastTrue: (typeof samples)[number] | undefined;
+  for (const sample of samples) {
+    if (sample.available) {
+      lastTrue = sample;
+    } else if (lastTrue) {
+      return {
+        flipped: true,
+        lastTrueAtIso: lastTrue.atIso,
+        lastTrueSource: lastTrue.source,
+        firstFalseAtIso: sample.atIso,
+        firstFalseSource: sample.source,
+        elapsedSeconds: Math.max(0, Math.round((sample.atMs - lastTrue.atMs) / 1000)),
+      };
+    }
+  }
+
+  return { flipped: false };
+}
+
+function readField(fields: Record<string, unknown> | undefined, keys: string[]): string {
   if (!fields) return 'n/a';
   for (const key of keys) {
     if (key in fields && fields[key] !== undefined) {
@@ -189,25 +294,39 @@ function readBoolOrStr(fields: Record<string, unknown> | undefined, keys: string
   return 'n/a';
 }
 
+function formatHeadersCompact(headers: SafeResponseHeaders): string {
+  const keys = ['age', 'cache-control', 'cf-cache-status', 'x-cache', 'x-request-id'];
+  const parts = keys
+    .filter((k) => typeof headers[k] === 'string' && headers[k].length > 0)
+    .map((k) => `${k}=${headers[k]}`);
+  return parts.join(',');
+}
+
 /** Compact single-line timeline for error messages and stdout logs. */
 export function formatSellerReadinessCompactTimeline(report: SellerReadinessTimelineReport): string {
   const parts: string[] = [];
+  const flip = report.flip ?? detectBitcoinAvailabilityFlip(report);
+  if (flip.flipped) {
+    parts.push(
+      `FLIP(${flip.lastTrueSource}@${flip.lastTrueAtIso?.slice(11, 19)}Z=true -> ${flip.firstFalseSource}@${flip.firstFalseAtIso?.slice(11, 19)}Z=false, +${flip.elapsedSeconds}s)`,
+    );
+  }
+  const latestMe = [...report.observations].reverse().find((obs) => obs.kind === 'me');
+  if (latestMe) {
+    parts.push(
+      `lastMe@${latestMe.atIso.slice(11, 19)}Z(HTTP ${latestMe.status},en=${readField(latestMe.fields, ['payment_config.bitcoin_enabled', 'bitcoin_enabled'])},setup=${readField(latestMe.fields, ['payment_config.bitcoin_setup', 'bitcoin_setup'])})`,
+    );
+  }
   for (const cp of report.checkpoints) {
-    const pubAvail = cp.publicConfig
-      ? `pub(HTTP ${cp.publicConfig.status},btc=${readBoolOrStr(cp.publicConfig.fields, ['bitcoin_available'])},paykit=${readBoolOrStr(cp.publicConfig.fields, ['paykit_available'])})`
-      : 'pub(none)';
-    const meSetup = cp.meConfig
-      ? `me(HTTP ${cp.meConfig.status},en=${readBoolOrStr(cp.meConfig.fields, ['payment_config.bitcoin_enabled', 'bitcoin_enabled'])},setup=${readBoolOrStr(cp.meConfig.fields, ['payment_config.bitcoin_setup', 'bitcoin_setup'])})`
-      : 'me(none)';
-    const hs = cp.homeserverEndpoints
-      ? `hs(HTTP ${cp.homeserverEndpoints.listStatus},files=${cp.homeserverEndpoints.fileCount}${cp.homeserverEndpoints.files[0]?.lastModified ? `,lm=${cp.homeserverEndpoints.files[0].lastModified}` : ''})`
-      : 'hs(none)';
-    parts.push(`${cp.point}@${cp.atIso.slice(11, 19)}Z[${pubAvail} ${meSetup} ${hs}]`);
+    const hdr = formatHeadersCompact(cp.publicConfig.headers);
+    parts.push(
+      `${cp.point}@${cp.atIso.slice(11, 19)}Z[HTTP ${cp.publicConfig.status},btc=${readField(cp.publicConfig.fields, ['bitcoin_available'])},paykit=${readField(cp.publicConfig.fields, ['paykit_available'])}${hdr ? `,${hdr}` : ''}${cp.publicConfig.error ? `,err=${redactDiagnosticText(cp.publicConfig.error, 48)}` : ''}]`,
+    );
   }
   if (report.sellerPreReinstallLogcat) {
     const lg = report.sellerPreReinstallLogcat;
     parts.push(
-      `preReinstallLogcat(lines=${lg.totalLines},pubToggle=${lg.turningPublicPaymentsLines.length},fg=${lg.foregroundLifecycleLines.length},file=${lg.artifactPath})`,
+      `preReinstallLogcat(lines=${lg.totalLines},pubToggle=${lg.turningPublicPaymentsLines.length},lifecycle=${lg.paykitLifecycleLines.length},file=${lg.artifactPath})`,
     );
   }
   if (report.artifactPath) {
@@ -218,29 +337,80 @@ export function formatSellerReadinessCompactTimeline(report: SellerReadinessTime
 
 /** Markdown timeline table for $GITHUB_STEP_SUMMARY. */
 export function formatSellerReadinessMarkdownSummary(report: SellerReadinessTimelineReport): string {
+  const flip = report.flip ?? detectBitcoinAvailabilityFlip(report);
   const lines: string[] = [
-    `### Seller payment-config & homeserver timeline (${report.sellerPrefix})`,
+    `### Seller \`payment-config\` readiness timeline (${report.sellerPrefix})`,
     '',
-    '| Point | UTC | Public `bitcoin_available` / `paykit_available` | `/me` `bitcoin_enabled` / `bitcoin_setup` | Homeserver endpoints |',
-    '| --- | --- | --- | --- | --- |',
   ];
-  for (const cp of report.checkpoints) {
-    const pubCell = cp.publicConfig
-      ? `HTTP ${cp.publicConfig.status}: ${readBoolOrStr(cp.publicConfig.fields, ['bitcoin_available'])} / ${readBoolOrStr(cp.publicConfig.fields, ['paykit_available'])}`
-      : 'n/a';
-    const meCell = cp.meConfig
-      ? `HTTP ${cp.meConfig.status}: ${readBoolOrStr(cp.meConfig.fields, ['payment_config.bitcoin_enabled', 'bitcoin_enabled'])} / ${readBoolOrStr(cp.meConfig.fields, ['payment_config.bitcoin_setup', 'bitcoin_setup'])}`
-      : 'n/a';
-    const hsCell = cp.homeserverEndpoints
-      ? `HTTP ${cp.homeserverEndpoints.listStatus}, ${cp.homeserverEndpoints.fileCount} file(s)${cp.homeserverEndpoints.files.length > 0 ? ` (${cp.homeserverEndpoints.files.slice(0, 3).map((f) => `${f.path.split('/').pop() ?? f.path}:${f.lastModified ?? f.status}`).join(', ')})` : ''}`
-      : 'n/a';
-    lines.push(`| ${cp.point} | ${cp.atIso.slice(11, 19)}Z | ${pubCell} | ${meCell} | ${hsCell} |`);
+  if (flip.flipped) {
+    lines.push(
+      `- **Availability flip detected**: \`true\` at \`${flip.lastTrueAtIso}\` (${flip.lastTrueSource}) → \`false\` at \`${flip.firstFalseAtIso}\` (${flip.firstFalseSource}, +${flip.elapsedSeconds}s).`,
+      '',
+    );
   }
+  lines.push(
+    '| Transition / Observation | UTC | Kind | HTTP | `bitcoin_available` / `bitcoin_enabled` | `paykit_available` / `bitcoin_setup` | Cache / Trace Headers |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+  );
+
+  type Row = {
+    atMs: number;
+    atIso: string;
+    label: string;
+    kind: string;
+    status: number;
+    btc: string;
+    setupOrPaykit: string;
+    headers: string;
+  };
+  const rows: Row[] = [];
+
+  for (const obs of report.observations) {
+    rows.push({
+      atMs: Date.parse(obs.atIso) || 0,
+      atIso: obs.atIso,
+      label: `passive (${obs.scope} ${obs.method})`,
+      kind: obs.kind === 'me' ? '/me' : 'public',
+      status: obs.status,
+      btc:
+        obs.kind === 'me'
+          ? readField(obs.fields, ['payment_config.bitcoin_enabled', 'bitcoin_enabled'])
+          : readField(obs.fields, ['bitcoin_available']),
+      setupOrPaykit:
+        obs.kind === 'me'
+          ? readField(obs.fields, ['payment_config.bitcoin_setup', 'bitcoin_setup'])
+          : readField(obs.fields, ['paykit_available']),
+      headers: formatHeadersCompact(obs.headers) || '—',
+    });
+  }
+
+  for (const cp of report.checkpoints) {
+    rows.push({
+      atMs: Date.parse(cp.atIso) || 0,
+      atIso: cp.atIso,
+      label: `checkpoint: ${cp.point}`,
+      kind: 'public',
+      status: cp.publicConfig.status,
+      btc: readField(cp.publicConfig.fields, ['bitcoin_available']),
+      setupOrPaykit: readField(cp.publicConfig.fields, ['paykit_available']),
+      headers: formatHeadersCompact(cp.publicConfig.headers) || (cp.publicConfig.error ? `err: ${redactDiagnosticText(cp.publicConfig.error, 48)}` : '—'),
+    });
+  }
+
+  rows.sort((a, b) => a.atMs - b.atMs);
+  for (const row of rows) {
+    lines.push(
+      `| ${row.label} | ${row.atIso.slice(11, 19)}Z | ${row.kind} | ${row.status} | ${row.btc} | ${row.setupOrPaykit} | ${row.headers} |`,
+    );
+  }
+
   if (report.sellerPreReinstallLogcat) {
     const lg = report.sellerPreReinstallLogcat;
+    const span = lg.firstTimestamp && lg.lastTimestamp ? `, span ${lg.firstTimestamp}..${lg.lastTimestamp}` : '';
+    const proc = lg.bitkitPid ? `, pid=${lg.bitkitPid}` : '';
     lines.push(
       '',
-      `- Seller pre-reinstall logcat: ${lg.totalLines} lines saved to \`${lg.artifactPath}\` (public-toggle lines: ${lg.turningPublicPaymentsLines.length}, restore-pending lines: ${lg.restorePendingLines.length}, foreground/lifecycle lines: ${lg.foregroundLifecycleLines.length}).`,
+      `- Seller pre-reinstall logcat: ${lg.totalLines} lines${span}${proc} saved to \`${lg.artifactPath}\` (public-toggle: ${lg.turningPublicPaymentsLines.length}, restore-pending: ${lg.restorePendingLines.length}, paykit/lifecycle: ${lg.paykitLifecycleLines.length}).`,
     );
   }
   if (report.artifactPath) {
@@ -261,6 +431,7 @@ export function writeSellerReadinessTimelineArtifact(
   const payload: SellerReadinessTimelineReport = {
     ...report,
     updatedAtIso: new Date().toISOString(),
+    flip: detectBitcoinAvailabilityFlip(report),
     artifactPath: relPath,
   };
   fs.writeFileSync(fullPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');

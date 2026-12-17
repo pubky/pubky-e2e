@@ -2,7 +2,6 @@ import type { Frame, FrameLocator, Locator, Page, Response } from 'playwright-co
 import { noteAddToCartObservation, type ShopRequestObservation } from '../../lib/paykit-latency';
 import { redactShopRequestPath } from '../../lib/paykit-trace';
 import { logStepWarn } from '../../lib/videos';
-import { startBuyClickDiagnostics } from '../buy-diagnostics';
 import { diagnosticShopExcerpt } from '../diagnostics';
 import { liveFrames, tryReadShopAuthLinkFromFrames, withProbeTimeout } from './auth-link';
 import { copyShopAuthLink, openShopPath, shopFrame } from './shop';
@@ -65,11 +64,7 @@ export type BuyOutcomeResult = {
  * becoming visible (10s). Extends to 45s and reads the auth link ONLY if the approval
  * dialog wins the race. No per-frame probe may inherit the 30s page default timeout.
  */
-export async function outcomeAfterBuy(
-  page: Page,
-  beforeCount: number,
-  options?: { onTimeoutDiagnostics?: () => Promise<string | undefined> },
-): Promise<BuyOutcomeResult> {
+export async function outcomeAfterBuy(page: Page, beforeCount: number): Promise<BuyOutcomeResult> {
   const started = Date.now();
   const expectedCount = beforeCount + 1;
   const frame = shopFrame(page);
@@ -137,13 +132,8 @@ export async function outcomeAfterBuy(
     }
   }
 
-  const diagSummary = options?.onTimeoutDiagnostics
-    ? await options.onTimeoutDiagnostics().catch(() => undefined)
-    : undefined;
   const excerpt = await diagnosticShopExcerpt(page, 300);
-  throw new Error(
-    `Buy did not increment the cart badge from ${beforeCount} to ${expectedCount}.${diagSummary ? ` Diagnostics: ${diagSummary}.` : ''} Page said: ${excerpt}`,
-  );
+  throw new Error(`Buy did not increment the cart badge from ${beforeCount} to ${expectedCount}. Page said: ${excerpt}`);
 }
 
 export type ListingCartAdd = {
@@ -155,112 +145,75 @@ export type ListingCartAdd = {
 /**
  * Clicks Buy once. The listing handler adds the item to the cart and does not
  * navigate. Returns a pubkyauth URL when the shop asks Bitkit to approve purchases first.
- * Records split timing observations (open -> Buy visible; Buy click -> badge seen -> return),
- * redacted shop network requests, and Buy-click diagnostics (button state, capture-phase
- * click receipt, postMessage bridge traffic, session state, unfiltered console/pageerror,
- * and local cart store inspection on timeout).
+ * Records split timing observations (open -> Buy visible; Buy click -> badge seen -> return)
+ * and redacted shop network requests made between Buy click and outcome.
  */
 export async function clickBuyOnce(page: Page, baseUrl: string, listingPath: string): Promise<ListingCartAdd> {
   const listingOpenAtMs = Date.now();
-  const buyDiag = startBuyClickDiagnostics(page, listingPath);
+  await openShopPath(page, baseUrl, listingPath);
+  const frame = shopFrame(page);
+  const buy = frame.getByRole('button', { name: /^buy$/i });
+  await buy.waitFor({ state: 'visible', timeout: 60_000 });
+  const buyVisibleAtMs = Date.now();
+  const openToBuyVisibleMs = buyVisibleAtMs - listingOpenAtMs;
+  console.log(
+    `buyer: ${new Date(buyVisibleAtMs).toISOString()} listing open -> Buy visible: ${(openToBuyVisibleMs / 1000).toFixed(1)}s.`,
+  );
+  if (await buy.isDisabled()) {
+    const excerpt = await diagnosticShopExcerpt(page, 300);
+    throw new Error(`Buy stayed disabled. Page said: ${excerpt}`);
+  }
+  const cartCountBefore = await cartBadgeCount(page);
+  const buyClickedAtMs = Date.now();
+  const requests: ShopRequestObservation[] = [];
+  const onResponse = (response: Response) => {
+    const url = response.url();
+    if (!isShopApiRequest(url)) return;
+    requests.push({
+      method: response.request().method(),
+      path: redactShopRequestPath(url),
+      status: response.status(),
+      elapsedMs: Math.max(0, Date.now() - buyClickedAtMs),
+    });
+  };
+  page.on('response', onResponse);
+  let approvalLink: string | undefined;
+  let badgeSeenAtMs: number | undefined;
+  let outcome: 'cart-badge' | 'approval-dialog' | 'timeout' = 'timeout';
   try {
-    await openShopPath(page, baseUrl, listingPath);
-    const frame = shopFrame(page);
-    const buy = frame.getByRole('button', { name: /^buy$/i });
-    await buy.waitFor({ state: 'visible', timeout: 60_000 });
-    const buyVisibleAtMs = Date.now();
-    const openToBuyVisibleMs = buyVisibleAtMs - listingOpenAtMs;
-    console.log(
-      `buyer: ${new Date(buyVisibleAtMs).toISOString()} listing open -> Buy visible: ${(openToBuyVisibleMs / 1000).toFixed(1)}s.`,
-    );
-    if (await buy.isDisabled()) {
-      const excerpt = await diagnosticShopExcerpt(page, 300);
-      throw new Error(`Buy stayed disabled. Page said: ${excerpt}`);
-    }
-    const cartCountBefore = await cartBadgeCount(page);
-    await buyDiag.inspectAndArmBeforeClick(buy);
-    const buyClickedAtMs = Date.now();
-    const requests: ShopRequestObservation[] = [];
-    const onResponse = (response: Response) => {
-      const url = response.url();
-      if (!isShopApiRequest(url)) return;
-      requests.push({
-        method: response.request().method(),
-        path: redactShopRequestPath(url),
-        status: response.status(),
-        elapsedMs: Math.max(0, Date.now() - buyClickedAtMs),
-      });
-    };
-    page.on('response', onResponse);
-    let approvalLink: string | undefined;
-    let badgeSeenAtMs: number | undefined;
-    let outcome: 'cart-badge' | 'approval-dialog' | 'timeout' = 'timeout';
-    let diagnosticsFinalised = false;
-    let diagnosticSummary: string | undefined;
-    try {
-      await buy.click();
-      const result = await outcomeAfterBuy(page, cartCountBefore, {
-        onTimeoutDiagnostics: async () => {
-          diagnosticsFinalised = true;
-          const finalised = await buyDiag.finalize({
-            outcome: 'timeout',
-            cartCountBefore,
-            buyClickedAtMs,
-            includeLocalCart: true,
-          });
-          diagnosticSummary = finalised.summary;
-          return finalised.summary;
-        },
-      });
-      approvalLink = result.approvalLink;
-      badgeSeenAtMs = result.badgeSeenAtMs;
-      outcome = approvalLink ? 'approval-dialog' : 'cart-badge';
-      return { approvalLink, cartCountBefore };
-    } finally {
-      page.off('response', onResponse);
-      if (!diagnosticsFinalised) {
-        diagnosticsFinalised = true;
-        const finalised = await buyDiag
-          .finalize({
-            outcome,
-            cartCountBefore,
-            buyClickedAtMs,
-            includeLocalCart: false,
-          })
-          .catch(() => undefined);
-        diagnosticSummary = finalised?.summary;
-      }
-      const outcomeAtMs = Date.now();
-      const buyClickToOutcomeMs = outcomeAtMs - buyClickedAtMs;
-      const buyClickToBadgeSeenMs = badgeSeenAtMs !== undefined ? badgeSeenAtMs - buyClickedAtMs : undefined;
-      const badgeSeenToReturnMs = badgeSeenAtMs !== undefined ? outcomeAtMs - badgeSeenAtMs : undefined;
-      noteAddToCartObservation({
-        listingOpenAt: new Date(listingOpenAtMs).toISOString(),
-        buyVisibleAt: new Date(buyVisibleAtMs).toISOString(),
-        buyClickedAt: new Date(buyClickedAtMs).toISOString(),
-        ...(badgeSeenAtMs !== undefined ? { badgeSeenAt: new Date(badgeSeenAtMs).toISOString() } : {}),
-        outcomeAt: new Date(outcomeAtMs).toISOString(),
-        openToBuyVisibleMs,
-        ...(buyClickToBadgeSeenMs !== undefined ? { buyClickToBadgeSeenMs } : {}),
-        ...(badgeSeenToReturnMs !== undefined ? { badgeSeenToReturnMs } : {}),
-        buyClickToOutcomeMs,
-        outcome,
-        requests,
-      });
-      console.log(
-        `buyer: ${new Date(outcomeAtMs).toISOString()} Buy click -> ${outcome}: ${(buyClickToOutcomeMs / 1000).toFixed(1)}s` +
-          `${buyClickToBadgeSeenMs !== undefined ? ` (badge seen at +${(buyClickToBadgeSeenMs / 1000).toFixed(1)}s, return lag +${((badgeSeenToReturnMs ?? 0) / 1000).toFixed(2)}s)` : ''}` +
-          ` (${requests.length} shop requests).`,
-      );
-      if (diagnosticSummary) {
-        console.log(`buyer: buy-click diagnostics ${diagnosticSummary}`);
-      }
-      for (const req of requests.slice(0, 20)) {
-        console.log(`buyer: shop net +${(req.elapsedMs / 1000).toFixed(1)}s ${req.method} ${req.path} -> ${req.status}`);
-      }
-    }
+    await buy.click();
+    const result = await outcomeAfterBuy(page, cartCountBefore);
+    approvalLink = result.approvalLink;
+    badgeSeenAtMs = result.badgeSeenAtMs;
+    outcome = approvalLink ? 'approval-dialog' : 'cart-badge';
+    return { approvalLink, cartCountBefore };
   } finally {
-    buyDiag.stop();
+    page.off('response', onResponse);
+    const outcomeAtMs = Date.now();
+    const buyClickToOutcomeMs = outcomeAtMs - buyClickedAtMs;
+    const buyClickToBadgeSeenMs = badgeSeenAtMs !== undefined ? badgeSeenAtMs - buyClickedAtMs : undefined;
+    const badgeSeenToReturnMs = badgeSeenAtMs !== undefined ? outcomeAtMs - badgeSeenAtMs : undefined;
+    noteAddToCartObservation({
+      listingOpenAt: new Date(listingOpenAtMs).toISOString(),
+      buyVisibleAt: new Date(buyVisibleAtMs).toISOString(),
+      buyClickedAt: new Date(buyClickedAtMs).toISOString(),
+      ...(badgeSeenAtMs !== undefined ? { badgeSeenAt: new Date(badgeSeenAtMs).toISOString() } : {}),
+      outcomeAt: new Date(outcomeAtMs).toISOString(),
+      openToBuyVisibleMs,
+      ...(buyClickToBadgeSeenMs !== undefined ? { buyClickToBadgeSeenMs } : {}),
+      ...(badgeSeenToReturnMs !== undefined ? { badgeSeenToReturnMs } : {}),
+      buyClickToOutcomeMs,
+      outcome,
+      requests,
+    });
+    console.log(
+      `buyer: ${new Date(outcomeAtMs).toISOString()} Buy click -> ${outcome}: ${(buyClickToOutcomeMs / 1000).toFixed(1)}s` +
+        `${buyClickToBadgeSeenMs !== undefined ? ` (badge seen at +${(buyClickToBadgeSeenMs / 1000).toFixed(1)}s, return lag +${((badgeSeenToReturnMs ?? 0) / 1000).toFixed(2)}s)` : ''}` +
+        ` (${requests.length} shop requests).`,
+    );
+    for (const req of requests.slice(0, 20)) {
+      console.log(`buyer: shop net +${(req.elapsedMs / 1000).toFixed(1)}s ${req.method} ${req.path} -> ${req.status}`);
+    }
   }
 }
 
