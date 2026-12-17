@@ -109,7 +109,7 @@ export async function openMarketplaceBrowser(role: 'Seller' | 'Buyer'): Promise<
 
 function interestingCheckoutUrl(url: string): boolean {
   if (/\.(js|css|png|jpe?g|svg|woff2?|ico)(\?|$)/i.test(url)) return false;
-  return /paykit|homeserver|httprelay|\/inbox|commerce|\/order|payment|delivery-key/i.test(url);
+  return /paykit|homeserver|httprelay|\/inbox|commerce|marketplace-service|\/order|payment|delivery-key/i.test(url);
 }
 
 export function watchCheckout(page: Page, traceName = 'web-checkout'): () => void {
@@ -124,18 +124,31 @@ export function watchCheckout(page: Page, traceName = 'web-checkout'): () => voi
     if (!interestingCheckoutUrl(url)) return;
     lines.push(`${new Date().toISOString()} << ${response.status()} ${url}`);
   };
+  const onRequestFailed = (request: Request) => {
+    const url = safeTraceUrl(request.url());
+    if (!interestingCheckoutUrl(url)) return;
+    const reason = request.failure()?.errorText ?? 'unknown';
+    lines.push(`${new Date().toISOString()} !! ${request.method()} ${url} (${reason})`);
+  };
   const onConsole = (message: ConsoleMessage) => {
     const text = safeTraceLine(message.text());
-    if (!/paykit|payment|homeserver|inbox|delivery|error/i.test(text)) return;
+    if (!/paykit|payment|homeserver|inbox|delivery|packing|indexeddb|crypto|marketplace:|warn|error/i.test(text)) return;
     lines.push(`${new Date().toISOString()} console ${message.type()} ${text}`);
+  };
+  const onPageError = (error: Error) => {
+    lines.push(`${new Date().toISOString()} pageerror ${safeTraceLine(error.message)}`);
   };
   page.on('request', onRequest);
   page.on('response', onResponse);
+  page.on('requestfailed', onRequestFailed);
   page.on('console', onConsole);
+  page.on('pageerror', onPageError);
   return () => {
     page.off('request', onRequest);
     page.off('response', onResponse);
+    page.off('requestfailed', onRequestFailed);
     page.off('console', onConsole);
+    page.off('pageerror', onPageError);
     writePaykitTrace(traceName, lines);
   };
 }
@@ -163,7 +176,14 @@ export async function restoreSellerAndPublishListing(
   }
   const seller = await openMarketplaceBrowser('Seller');
   cleanup.seller = seller;
-  const listing = await signInSellerAndPublishListing(seller, spec, 'seller', sellerBitkitPubky);
+  const stopSellerPublishTrace =
+    spec.kind === 'physical' ? watchCheckout(seller.page, 'seller-publish-physical') : undefined;
+  let listing: PublishedListing;
+  try {
+    listing = await signInSellerAndPublishListing(seller, spec, 'seller', sellerBitkitPubky);
+  } finally {
+    stopSellerPublishTrace?.();
+  }
   cleanup.listingPath = listing.listingPath;
   // Keep the live seller page open on /shop/marketplace/orders via in-SPA navigation
   // so its in-memory marketplaceSession stays active for SellerPaymentConfirmCoordinator.

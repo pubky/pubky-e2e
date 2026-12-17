@@ -9,6 +9,7 @@ import {
   restoreSellerAndPublishListing,
   runBuyerCheckoutAndConfirmPaid,
   verifySellingRegionAllowed,
+  watchCheckout,
   withBrowser,
 } from '../../src/flows/marketplace-purchase';
 import { requireMarketplaceEnv } from '../../src/lib/env';
@@ -107,33 +108,38 @@ describe('Marketplace physical sell and buy in Bitkit', () => {
         traceName: 'web-checkout-physical',
       });
 
-      await runStep('seller: packing slip', () =>
-        withBrowser(async () => {
-          await seller.page.bringToFront().catch(() => undefined);
-          await verifySellerPackingSlipAddress(seller.page, env.pubkyAppBaseUrl, title, BUYER_SHIPPING_ADDRESS);
-        }),
-      );
+      const stopSellerFulfilmentTrace = watchCheckout(seller.page, 'seller-fulfilment-physical');
+      try {
+        await runStep('seller: packing slip', () =>
+          withBrowser(async () => {
+            await seller.page.bringToFront().catch(() => undefined);
+            await verifySellerPackingSlipAddress(seller.page, env.pubkyAppBaseUrl, title, BUYER_SHIPPING_ADDRESS);
+          }),
+        );
 
-      await runStep('seller: mark shipped', () =>
-        withBrowser(async () => {
-          await seller.page.bringToFront().catch(() => undefined);
-          await markOrderShipped(seller.page, env.pubkyAppBaseUrl, title, shipment);
-        }),
-      );
+        await runStep('seller: mark shipped', () =>
+          withBrowser(async () => {
+            await seller.page.bringToFront().catch(() => undefined);
+            await markOrderShipped(seller.page, env.pubkyAppBaseUrl, title, shipment);
+          }),
+        );
 
-      await runStep('buyer: confirm delivery', () =>
-        withBrowser(async () => {
-          await buyer.page.bringToFront().catch(() => undefined);
-          await confirmPhysicalOrderDelivery(buyer.page, env.pubkyAppBaseUrl, title, shipment);
-        }),
-      );
+        await runStep('buyer: confirm delivery', () =>
+          withBrowser(async () => {
+            await buyer.page.bringToFront().catch(() => undefined);
+            await confirmPhysicalOrderDelivery(buyer.page, env.pubkyAppBaseUrl, title, shipment);
+          }),
+        );
 
-      await runStep('seller: order delivered', () =>
-        withBrowser(async () => {
-          await seller.page.bringToFront().catch(() => undefined);
-          await waitForOrderStatus(seller.page, env.pubkyAppBaseUrl, title, 'delivered');
-        }),
-      );
+        await runStep('seller: order delivered', () =>
+          withBrowser(async () => {
+            await seller.page.bringToFront().catch(() => undefined);
+            await waitForOrderStatus(seller.page, env.pubkyAppBaseUrl, title, 'delivered');
+          }),
+        );
+      } finally {
+        stopSellerFulfilmentTrace();
+      }
 
       markPaykitPassed();
       await buyer.close();

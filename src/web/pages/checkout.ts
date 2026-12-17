@@ -897,6 +897,7 @@ export async function verifySellerPackingSlipAddress(
   await slip.waitFor({ state: 'visible', timeout: 15_000 });
 
   const addressBlock = slip.locator('[data-sentry-mask]');
+  const opening = slip.getByText(/opening the delivery address on this device/i);
   const undecryptable = slip.getByText(/this delivery address cannot be opened on this device/i);
   const unavailable = slip.getByText(/the delivery address is not available for this order/i);
 
@@ -916,7 +917,16 @@ export async function verifySellerPackingSlipAddress(
 
   const blockCount = await addressBlock.count();
   if (blockCount !== 1 || !(await addressBlock.isVisible().catch(() => false))) {
-    throw new Error(`Seller packing slip for "${title}" matched ${blockCount} decrypted address blocks (expected 1).`);
+    const deliverToState = (await withProbeTimeout(opening.isVisible(), false, 500))
+      ? 'loading'
+      : (await withProbeTimeout(undecryptable.isVisible(), false, 500))
+        ? 'undecryptable'
+        : (await withProbeTimeout(unavailable.isVisible(), false, 500))
+          ? 'unavailable'
+          : 'none';
+    throw new Error(
+      `Seller packing slip for "${title}" matched ${blockCount} decrypted address blocks (expected 1; deliver-to state: ${deliverToState}).`,
+    );
   }
   const decryptedText = (await addressBlock.innerText()).replace(/\s+/g, ' ').trim();
   const requiredParts = [expected.name, expected.line1, expected.city, expected.postalCode, expected.countryCode];
