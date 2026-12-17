@@ -96,12 +96,14 @@ jobs:
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
           echo "Resolved $KIND \`$REF\` to \`$SHA\`. Release \`$RELEASE_TAG\`." >> "$GITHUB_STEP_SUMMARY"
-          if gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -qx 'bitkit_e2e.apk'; then
+          if gh release view "$RELEASE_TAG" --json assets,body 2>/dev/null \
+            | jq -e --arg needle "(\`$SHA\`)" \
+              'any(.assets[]?; .name == "bitkit_e2e.apk") and ((.body // "") | contains($needle))' >/dev/null; then
             if [ "$prerelease" = "true" ] && [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
               gh release edit "$RELEASE_TAG" --prerelease --latest=false
             fi
             echo "build=false" >> "$GITHUB_OUTPUT"
-            echo "Release \`$RELEASE_TAG\` already has \`bitkit_e2e.apk\`. Skipping the build." >> "$GITHUB_STEP_SUMMARY"
+            echo "Release \`$RELEASE_TAG\` already has \`bitkit_e2e.apk\` for \`$SHA\`. Skipping the build." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "build=true" >> "$GITHUB_OUTPUT"
             echo "Building synonymdev/bitkit-android \`$SHA\` and publishing \`$RELEASE_TAG\`." >> "$GITHUB_STEP_SUMMARY"
@@ -204,9 +206,11 @@ jobs:
           )"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/bitkit_e2e.apk#bitkit_e2e.apk" --clobber
+            edit_flags=(--notes "$notes")
             if [ "$PRERELEASE" = "true" ]; then
-              gh release edit "$RELEASE_TAG" --prerelease --latest=false
+              edit_flags+=(--prerelease --latest=false)
             fi
+            gh release edit "$RELEASE_TAG" "${edit_flags[@]}"
           else
             release_flags=(--latest=false --target "$RELEASE_COMMIT")
             if [ "$PRERELEASE" = "true" ]; then
