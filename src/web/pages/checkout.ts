@@ -340,6 +340,7 @@ export type PayFromCartOptions = {
   title?: string;
   expectedSats?: number;
   latestPaymentConfig?: () => string | undefined;
+  onCheckoutFailureDiagnostics?: () => Promise<string | undefined>;
 };
 
 /** Clicks the cart's checkout control, verifies the summary, selects Bitcoin, and clicks Pay. */
@@ -406,8 +407,12 @@ export async function payFromCart(page: Page, options?: PayFromCartOptions): Pro
       .trim()
       .slice(0, 300);
     const latestConfig = options?.latestPaymentConfig?.();
+    const failureTimeline = options?.onCheckoutFailureDiagnostics
+      ? await options.onCheckoutFailureDiagnostics().catch(() => undefined)
+      : undefined;
     const parts: string[] = [];
     if (latestConfig) parts.push(`Latest payment-config: ${latestConfig}`);
+    if (failureTimeline) parts.push(`Seller readiness timeline: ${failureTimeline}`);
     if (sectionText) parts.push(`Payment method section said: ${sectionText}`);
     return parts.join(' | ');
   };

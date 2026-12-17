@@ -8,6 +8,7 @@ import {
 import { clearBitkitLogcat, savePaymentWindowLogcat } from '../device/bitkit-log';
 import { requireSellerEnv, type SignupEnv } from '../lib/env';
 import { paymentStepTimeoutMs } from '../lib/payment-timing';
+import type { PaymentConfigObservation } from '../lib/seller-readiness-diagnostics';
 import { keepAppiumAlive } from '../lib/session';
 import { notePaymentMilestone, runStep } from '../lib/videos';
 import type { StagingBrowser } from '../web/browser';
@@ -193,6 +194,7 @@ export async function signInSellerAndPublish(
   logPrefix: string,
   deliveryText: string,
   expectedSellerPubky?: string,
+  onPaymentConfigObservation?: (observation: PaymentConfigObservation) => void,
 ): Promise<PublishedListing> {
   const env = requireSellerEnv();
   const webSellerPubky = await runStep(`${logPrefix}: sign in`, () =>
@@ -200,7 +202,10 @@ export async function signInSellerAndPublish(
   );
 
   let stopKeepAlive: (() => void) | undefined;
-  const sellerPaymentConfig = attachPaymentConfigLogger(web.page, 'seller');
+  const sellerPaymentConfig = attachPaymentConfigLogger(web.page, 'seller', {
+    knownSellerPubky: webSellerPubky,
+    onObservation: onPaymentConfigObservation,
+  });
   try {
     stopKeepAlive = keepAppiumAlive();
     await runStep(`${logPrefix}: connect receiving`, async () => {

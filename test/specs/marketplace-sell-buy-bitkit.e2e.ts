@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ConsoleMessage, Page, Request, Response } from 'playwright-core';
 import { authorisePubkyLink } from '../../src/device/bitkit-auth';
+import { saveSellerPreReinstallLogcat } from '../../src/device/bitkit-log';
 import {
   completeBitkitPayment,
   ensureBuyerOnchainBalance,
@@ -23,10 +24,21 @@ import {
 import { safeTraceLine, safeTraceUrl, writePaykitTrace } from '../../src/lib/paykit-trace';
 import { ORDER_PAID_TIMEOUT_MS, paymentStepTimeoutMs } from '../../src/lib/payment-timing';
 import { RUN_ID } from '../../src/lib/run';
+import {
+  formatSellerReadinessCompactTimeline,
+  formatSellerReadinessMarkdownSummary,
+  shortenPubkyPrefix,
+  writeSellerReadinessTimelineArtifact,
+  type SellerReadinessTimelineReport,
+} from '../../src/lib/seller-readiness-diagnostics';
 import { keepAppiumAlive } from '../../src/lib/session';
 import { recordingFor, runStep } from '../../src/lib/videos';
 import { launchStagingBrowser, type StagingBrowser } from '../../src/web/browser';
-import { attachPaymentConfigLogger } from '../../src/web/payment-config-log';
+import {
+  attachPaymentConfigLogger,
+  capturePublicPaymentConfigCheckpoint,
+  type PaymentConfigWatcher,
+} from '../../src/web/payment-config-log';
 import {
   clickBuyOnce,
   keepOnlyThisListing,
@@ -49,6 +61,8 @@ type Cleanup = {
   seller?: StagingBrowser;
   buyer?: StagingBrowser;
   listingPath?: string;
+  sellerReadinessTimeline?: SellerReadinessTimelineReport;
+  sellerPaymentConfigWatcher?: PaymentConfigWatcher;
   failed: boolean;
 };
 
@@ -146,6 +160,22 @@ describe('Marketplace sell and buy in Bitkit', () => {
     } catch (error) {
       console.warn(`seller: delete listing skipped: ${error instanceof Error ? error.message : 'unknown error'}`);
     } finally {
+      cleanup.sellerPaymentConfigWatcher?.stop();
+      cleanup.sellerPaymentConfigWatcher = undefined;
+      if (cleanup.sellerReadinessTimeline) {
+        try {
+          const artifactPath = writeSellerReadinessTimelineArtifact(cleanup.sellerReadinessTimeline);
+          cleanup.sellerReadinessTimeline.artifactPath = artifactPath;
+          const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+          if (summaryPath) {
+            fs.appendFileSync(summaryPath, `\n${formatSellerReadinessMarkdownSummary(cleanup.sellerReadinessTimeline)}\n`);
+          }
+        } catch (error) {
+          console.warn(
+            `Seller readiness timeline artifact skipped: ${error instanceof Error ? error.message : 'unknown error'}`,
+          );
+        }
+      }
       writePaykitLatencyReport();
       await cleanup.buyer?.close().catch(() => undefined);
       await cleanup.seller?.close().catch(() => undefined);
@@ -194,11 +224,57 @@ describe('Marketplace sell and buy in Bitkit', () => {
       }
       const seller = await openSeller();
       cleanup.seller = seller;
-      const listing = await signInSellerAndPublish(seller, title, 'seller', deliveryText, sellerBitkitPubky);
+      const sellerTimeline: SellerReadinessTimelineReport = {
+        schemaVersion: 2,
+        sellerPrefix: shortenPubkyPrefix(sellerBitkitPubky),
+        createdAtIso: new Date().toISOString(),
+        updatedAtIso: new Date().toISOString(),
+        observations: [],
+        checkpoints: [],
+      };
+      cleanup.sellerReadinessTimeline = sellerTimeline;
+      const listing = await signInSellerAndPublish(
+        seller,
+        title,
+        'seller',
+        deliveryText,
+        sellerBitkitPubky,
+        (obs) => sellerTimeline.observations.push(obs),
+      );
       cleanup.listingPath = listing.listingPath;
+      sellerTimeline.sellerPrefix = shortenPubkyPrefix(listing.sellerPubky);
+      cleanup.sellerPaymentConfigWatcher = attachPaymentConfigLogger(seller.page, 'seller', {
+        knownSellerPubky: listing.sellerPubky,
+        onObservation: (obs) => sellerTimeline.observations.push(obs),
+      });
+      await withBrowser(async () => {
+        const cp = await capturePublicPaymentConfigCheckpoint({
+          point: 'after-listing-published',
+          sellerPubky: listing.sellerPubky,
+          page: seller.page,
+        });
+        sellerTimeline.checkpoints.push(cp);
+      }).catch(() => undefined);
       // Keep the live seller page open on /shop/marketplace/orders via in-SPA navigation
       // so its in-memory marketplaceSession stays active for SellerPaymentConfirmCoordinator.
       await withBrowser(() => openOrdersFromShop(seller.page, env.pubkyAppBaseUrl));
+
+      // Observation-only diagnostics right before buyer reinstall (removeApp clears seller logcat).
+      try {
+        sellerTimeline.sellerPreReinstallLogcat = saveSellerPreReinstallLogcat();
+      } catch (error) {
+        console.warn(
+          `Seller pre-reinstall logcat skipped: ${error instanceof Error ? error.message : 'unknown error'}`,
+        );
+      }
+      await withBrowser(async () => {
+        const cp = await capturePublicPaymentConfigCheckpoint({
+          point: 'before-buyer-reinstall',
+          sellerPubky: listing.sellerPubky,
+          page: seller.page,
+        });
+        sellerTimeline.checkpoints.push(cp);
+      }).catch(() => undefined);
 
       await runStep(
         'buyer: restore wallet',
@@ -206,6 +282,14 @@ describe('Marketplace sell and buy in Bitkit', () => {
         undefined,
         { warnMs: WALLET_RESTORE_WARN_MS },
       );
+      await withBrowser(async () => {
+        const cp = await capturePublicPaymentConfigCheckpoint({
+          point: 'after-buyer-reinstall',
+          sellerPubky: listing.sellerPubky,
+          page: seller.page,
+        });
+        sellerTimeline.checkpoints.push(cp);
+      }).catch(() => undefined);
       await runStep('buyer: fund wallet', () => ensureBuyerOnchainBalance(BUYER_MINIMUM_SATS));
 
       const buyer = await openBuyer();
@@ -252,7 +336,10 @@ describe('Marketplace sell and buy in Bitkit', () => {
 
       const orderLimit = paymentStepTimeoutMs(ORDER_PAID_TIMEOUT_MS);
       const stopTrace = watchCheckout(buyer.page);
-      const buyerPaymentConfig = attachPaymentConfigLogger(buyer.page, 'buyer');
+      const buyerPaymentConfig = attachPaymentConfigLogger(buyer.page, 'buyer', {
+        knownSellerPubky: listing.sellerPubky,
+        onObservation: (obs) => sellerTimeline.observations.push(obs),
+      });
       try {
         await runStep('buyer: add to cart', async () => {
           const added = await withBrowser(() => clickBuyOnce(buyer.page, env.pubkyAppBaseUrl, listing.listingPath));
@@ -271,6 +358,17 @@ describe('Marketplace sell and buy in Bitkit', () => {
             title,
             expectedSats: LISTING_SATS,
             latestPaymentConfig: buyerPaymentConfig.latest,
+            onCheckoutFailureDiagnostics: async () => {
+              const cp = await capturePublicPaymentConfigCheckpoint({
+                point: 'at-checkout-failure',
+                sellerPubky: listing.sellerPubky,
+                page: buyer.page,
+              });
+              sellerTimeline.checkpoints.push(cp);
+              const artifactPath = writeSellerReadinessTimelineArtifact(sellerTimeline);
+              sellerTimeline.artifactPath = artifactPath;
+              return formatSellerReadinessCompactTimeline(sellerTimeline);
+            },
           };
           const approval = await withBrowser(() => payFromCart(buyer.page, checkoutOpts));
           if (!approval) return 'pay clicked';
